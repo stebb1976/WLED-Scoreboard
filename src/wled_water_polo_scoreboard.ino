@@ -48,6 +48,12 @@
 #define NUM_LEDS 1024      //Total of 400 LED's if matrix built as shown
 #define MILLI_AMPS 5000   //Update to match <80% max milliamp output of your power suppy (e.g. 20A supply = 16000 max milliamps). Do not set above 15000.
 #define MAX_NUM_LEDS_PER_SEGMENT 5 //Max Number of LEDs in each 7 segment digit
+#define MIN_MILLI_AMPS 5000
+#define MAX_MILLI_AMPS 25000
+#define MAX_DEVICE_NAME_LEN 16
+#define MAX_WIFI_FIELD_LEN 64
+#define MAX_GAME_CLK_MILLISECONDS 599000UL   //Largest value the 3 digit (m:ss) game clock can display
+#define MAX_TWO_DIGIT_MILLISECONDS 99000UL   //Largest value the 2 digit shot/pace clocks can display
 #define NUM_SEPARATOR_SEGS 2 //Number of segments in the separator (colon) for game clock
 #define PIXELS_PER_SEPARATOR_SEG 2
 
@@ -196,6 +202,63 @@ int paceClkPixelPos[2][7][MAX_NUM_LEDS_PER_SEGMENT] = {
 //Forward Declarations
 void listFiles(fs::FS &fs, const char * dirname, uint8_t levels);
 
+//===================================================
+// Input sanitizing/validation helpers
+//===================================================
+
+//Escape the characters that would otherwise let a value break out of the
+//HTML it is reflected into (script injection).
+String htmlEscape(const String &input) {
+  String out;
+  out.reserve(input.length());
+  for (unsigned int i = 0; i < input.length(); i++) {
+    char c = input.charAt(i);
+    switch (c) {
+      case '&':  out += "&amp;";  break;
+      case '<':  out += "&lt;";   break;
+      case '>':  out += "&gt;";   break;
+      case '\"': out += "&quot;"; break;
+      case '\'': out += "&#39;";  break;
+      default:   out += c;        break;
+    }
+  }
+  return out;
+}
+
+//Device name is used as the WiFi/OTA hostname and soft AP SSID, so restrict it
+//to alphanumerics and a bounded length.
+String sanitizeDeviceName(const String &input) {
+  String out;
+  for (unsigned int i = 0; i < input.length() && out.length() < MAX_DEVICE_NAME_LEN; i++) {
+    char c = input.charAt(i);
+    if (isalnum(c)) {
+      out += c;
+    }
+  }
+  if (out.length() < 1) {
+    out = "MatrixClock";
+  }
+  return out;
+}
+
+int clampMilliamps(long value) {
+  if (value > MAX_MILLI_AMPS) return MAX_MILLI_AMPS;
+  if (value < MIN_MILLI_AMPS) return MIN_MILLI_AMPS;
+  return (int)value;
+}
+
+//Accept only a plain unsigned decimal value within the range the display supports.
+bool parseClockArg(const String &arg, unsigned long maxValue, unsigned long &value) {
+  if (arg.length() < 1 || arg.length() > 10) return false;
+  for (unsigned int i = 0; i < arg.length(); i++) {
+    if (!isdigit(arg.charAt(i))) return false;
+  }
+  unsigned long parsed = strtoul(arg.c_str(), nullptr, 10);
+  if (parsed > maxValue) return false;
+  value = parsed;
+  return true;
+}
+
 //=======================================
 // Read config file from flash (LittleFS)
 //=======================================
@@ -216,10 +279,11 @@ void readConfigFile() {
                 Serial.println("opened config file");
         #endif
         size_t size = configFile.size();
-        // Allocate a buffer to store contents of the file.
-        std::unique_ptr<char[]> buf(new char[size]);
+        // Allocate a buffer to store contents of the file (plus room for the terminator).
+        std::unique_ptr<char[]> buf(new char[size + 1]);
 
         configFile.readBytes(buf.get(), size);
+        buf[size] = '\0';
         DynamicJsonDocument json(1024);
         auto deserializeError = deserializeJson(json, buf.get());
         serializeJson(json, Serial);
@@ -230,9 +294,9 @@ void readConfigFile() {
           #endif
           // Read values here from LittleFS (use defaults for all values in case they don't exist to avoid potential boot loop)
           //DON'T NEED TO STORE OR RECALL WIFI INFO - Written to flash automatically by library when successful connection.
-          deviceName = json["device_name"] | "MatrixClock";
+          deviceName = sanitizeDeviceName(json["device_name"] | "MatrixClock");
           defaultClockMode = ClockMode( json["clock_mode"] | 0);
-          milliamps = json["max_milliamps"] | 5000;
+          milliamps = clampMilliamps(json["max_milliamps"] | MIN_MILLI_AMPS);
           brightness = json["led_brightness"] | 64;
 
           hourFormat = json["hour_format"] | 12;                  // 12 or 24
@@ -262,12 +326,6 @@ void readConfigFile() {
           //=== Set or calculate other globals =====
           wifiHostName = deviceName;
           clockMode = defaultClockMode;
-          //Assure milliamps between 5000 - 25000
-          if (milliamps > 25000) {
-            milliamps = 25000;
-          } else if (milliamps < 5000) {
-            milliamps = 5000;
-          }
 
           //Default Team Names
           if (scoreboardTeamLeft.length() > 3) {
@@ -389,12 +447,11 @@ void webMainPage() {
       <tr>\
       <td><label for=\"ssid\">SSID:</label></td>\
       <td><input type=\"text\" name=\"ssid\" maxlength=\"64\" value=\"";
-    mainPage += wifiSSID;
+    mainPage += htmlEscape(wifiSSID);
     mainPage += "\"></td></tr>\
         <tr>\
         <td><label for=\"wifipw\">Password:</label></td>\
         <td><input type=\"password\" name=\"wifipw\" maxlength=\"64\" value=\"";
-    mainPage += wifiPW;
     mainPage += "\"></td></tr></table><br>";
     mainPage += "<b>Device Name: </b>Please give this device a unique name from all other devices on your network, including other installs of VAR_APP_NAME. ";
     mainPage += "This will be used to set the WiFi and OTA hostnames.<br><br>";
@@ -403,7 +460,7 @@ void webMainPage() {
         <tr>\
         <td><label for=\"devicename\">Device Name:</label></td>\
         <td><input type=\"text\" name=\"devicename\" maxlength=\"16\" value=\"";
-    mainPage += deviceName;
+    mainPage += htmlEscape(deviceName);
     mainPage += "\"></td></tr>";
     mainPage += "</table><br><br>";
     mainPage += "<b>Max Milliamps: </b>Enter the max current the LEDs are allowed to draw.  This should be about 80% of the rated peak max of the power supply. ";
@@ -429,10 +486,10 @@ void webMainPage() {
     mainPage += "<H1>VAR_APP_NAME Settings and Options</H1>";
     mainPage += "Firmware Version: VAR_CURRENT_VER<br><br>";
     mainPage += "<table border=\"1\" >";
-    mainPage += "<tr><td>Device Name:</td><td>" + deviceName + "</td</tr>";
-    mainPage += "<tr><td>WiFi Network:</td><td>" + WiFi.SSID() + "</td</tr>";
-    mainPage += "<tr><td>MAC Address:</td><td>" + strMacAddr + "</td</tr>";
-    mainPage += "<tr><td>IP Address:</td><td>" + baseIPAddress + "</td</tr>";
+    mainPage += "<tr><td>Device Name:</td><td>" + htmlEscape(deviceName) + "</td</tr>";
+    mainPage += "<tr><td>WiFi Network:</td><td>" + htmlEscape(WiFi.SSID()) + "</td</tr>";
+    mainPage += "<tr><td>MAC Address:</td><td>" + htmlEscape(strMacAddr) + "</td</tr>";
+    mainPage += "<tr><td>IP Address:</td><td>" + htmlEscape(baseIPAddress) + "</td</tr>";
     mainPage += "<tr><td>Max Milliamps:</td><td>" + String(milliamps) + "</td></tr>";
     mainPage += "</table><br>";
 
@@ -934,10 +991,10 @@ void handleOnboard() {
 
   //Handle initial onboarding - called from main page
   //Get vars from web page
-  wifiSSID = server.arg("ssid");
-  wifiPW = server.arg("wifipw");
-  deviceName = server.arg("devicename");
-  milliamps = server.arg("maxmilliamps").toInt();
+  wifiSSID = server.arg("ssid").substring(0, MAX_WIFI_FIELD_LEN);
+  wifiPW = server.arg("wifipw").substring(0, MAX_WIFI_FIELD_LEN);
+  deviceName = sanitizeDeviceName(server.arg("devicename"));
+  milliamps = clampMilliamps(server.arg("maxmilliamps").toInt());
   wifiHostName = deviceName;
 
   //Attempt wifi connection
@@ -952,8 +1009,6 @@ void handleOnboard() {
 #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
   Serial.print("SSID:");
   Serial.println(wifiSSID);
-  Serial.print("password: ");
-  Serial.println(wifiPW);
   Serial.print("Connecting to WiFi (onboarding)");
 #endif
   while (WiFi.status() != WL_CONNECTED) {
@@ -995,7 +1050,7 @@ void handleRestart() {
       <H3>Please wait</H3><br>\
       After the controller completes the boot process, you may click the following link to return to the main page:<br><br>\
       <a href=\"http://";
-  restartMsg += baseIPAddress;
+  restartMsg += htmlEscape(baseIPAddress);
   restartMsg += "\">Return to settings</a><br>";
   restartMsg += "</body></html>";
   server.send(200, "text/html", restartMsg);
@@ -1045,10 +1100,11 @@ void handleRstShotClk() {
 void handleEditShotClk() {
 
   if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
+    unsigned long newTimeValue = 0;
+    if (!parseClockArg(server.arg("time"), MAX_TWO_DIGIT_MILLISECONDS, newTimeValue)) {
+      server.send(400, "text/plain", "Invalid time");
+      return;
+    }
     shotClkMilliSecCnt = newTimeValue;
   }
 
@@ -1104,10 +1160,11 @@ void handleRstGameClk() {
 void handleEditGameClk() {
 
   if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
+    unsigned long newTimeValue = 0;
+    if (!parseClockArg(server.arg("time"), MAX_GAME_CLK_MILLISECONDS, newTimeValue)) {
+      server.send(400, "text/plain", "Invalid time");
+      return;
+    }
     gameClkMilliSecCnt = newTimeValue;
   }
 
@@ -1164,10 +1221,11 @@ void handleToggleRunPaceClk() {
 
 void handleEditPaceClk() {
   if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
+    unsigned long newTimeValue = 0;
+    if (!parseClockArg(server.arg("time"), MAX_TWO_DIGIT_MILLISECONDS, newTimeValue)) {
+      server.send(400, "text/plain", "Invalid time");
+      return;
+    }
     paceClkMilliSecCnt = newTimeValue;
   }
 
@@ -1199,7 +1257,12 @@ void handleSetPaceRolloverVal() {
   if (server.hasArg("paceClkRolloverCnt")) {
     // Get the value of the 'paceClkRolloverMilliSecCnt' parameter as a string
     String paceClkRolloverCntString = server.arg("paceClkRolloverCnt");
-    paceClkRolloverMilliSecCnt = 1000*paceClkRolloverCntString.toInt();
+    unsigned long rolloverSeconds = 0;
+    if (!parseClockArg(paceClkRolloverCntString, MAX_TWO_DIGIT_MILLISECONDS / 1000, rolloverSeconds) || rolloverSeconds < 1) {
+      server.send(400, "text/plain", "Invalid rollover value");
+      return;
+    }
+    paceClkRolloverMilliSecCnt = 1000 * rolloverSeconds;
     #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
       Serial.println("paceClkRolloverCntString = " + paceClkRolloverCntString);
       Serial.println("paceClkRolloverMilliSecCnt = " + String(paceClkRolloverMilliSecCnt));

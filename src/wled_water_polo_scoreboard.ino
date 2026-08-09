@@ -196,176 +196,224 @@ int paceClkPixelPos[2][7][MAX_NUM_LEDS_PER_SEGMENT] = {
 //Forward Declarations
 void listFiles(fs::FS &fs, const char * dirname, uint8_t levels);
 
+//Serial logging helpers (compiled out when SERIAL_DEBUG is disabled)
+#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
+  #define LOG_PRINT(...)   Serial.print(__VA_ARGS__)
+  #define LOG_PRINTLN(...) Serial.println(__VA_ARGS__)
+#else
+  #define LOG_PRINT(...)
+  #define LOG_PRINTLN(...)
+#endif
+
+//Max values accepted from the web interface
+#define MAX_GAME_CLK_MILLISECS 599000UL   //9:59 - three digits on the matrix
+#define MAX_SHOT_CLK_MILLISECS 99000UL    //99 seconds - two digits on the matrix
+#define MAX_PACE_CLK_MILLISECS 99000UL    //99 seconds - two digits on the matrix
+
+//Reason the last config file read/write failed (empty when no error)
+String configFileError = "";
+
+//Reason the last onboarding attempt failed (shown on the onboarding page, empty when no error)
+String onboardError = "";
+
 //=======================================
 // Read config file from flash (LittleFS)
 //=======================================
 void readConfigFile() {
+  configFileError = "";
 
-  if (LittleFS.begin(FORMAT_LITTLEFS_IF_FAILED)) {
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("mounted file system");
-    #endif
-    if (LittleFS.exists("/config.json")) {
-      //file exists, reading and loading
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("reading config file");
-      #endif
-      File configFile = LittleFS.open("/config.json", "r");
-      if (configFile) {
-        #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-                Serial.println("opened config file");
-        #endif
-        size_t size = configFile.size();
-        // Allocate a buffer to store contents of the file.
-        std::unique_ptr<char[]> buf(new char[size]);
-
-        configFile.readBytes(buf.get(), size);
-        DynamicJsonDocument json(1024);
-        auto deserializeError = deserializeJson(json, buf.get());
-        serializeJson(json, Serial);
-        if (!deserializeError) {
-
-          #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-                    Serial.println("\nparsed json");
-          #endif
-          // Read values here from LittleFS (use defaults for all values in case they don't exist to avoid potential boot loop)
-          //DON'T NEED TO STORE OR RECALL WIFI INFO - Written to flash automatically by library when successful connection.
-          deviceName = json["device_name"] | "MatrixClock";
-          defaultClockMode = ClockMode( json["clock_mode"] | 0);
-          milliamps = json["max_milliamps"] | 5000;
-          brightness = json["led_brightness"] | 64;
-
-          hourFormat = json["hour_format"] | 12;                  // 12 or 24
-          timeZone = json["time_zone"] | TIMEZONE;                // Custom tz string to use instead of offsets
-          int custom = json["use_custom_tz"] | 0;
-          if (custom == 1) {                                      // 1 = use custom offsets instead of timezone string (no auto-DST adjustments)
-            useCustomOffsets = true;
-          } else {
-            useCustomOffsets = false;
-          }
-          gmtOffsetHours = json["gmt_offset"] | -5;               // -5 = Eastern Standard Time (DST will be handled via NTP server)
-          dstOffsetHours = json["dst_offset"] | 1;                // 1 = 'spring forward'. Set to 0 if not observing Daylight Savings time.
-
-          ntpServer = json["ntp_server"] | "us.pool.ntp.org";     //Default ntp server to use for time sync
-          scoreboardTeamLeft = json["score_team_left"] | "&V";    
-          scoreboardTeamRight = json["score_team_right"] | "&H";  
-        
-          int buzzer = json["use_buzzer"] | 1;
-          if (buzzer == 1) {
-            useBuzzer = true;
-          } else {
-            useBuzzer = false;
-          }
-      
-          webColorClock = json["clock_color"] | 0;        
-
-          //=== Set or calculate other globals =====
-          wifiHostName = deviceName;
-          clockMode = defaultClockMode;
-          //Assure milliamps between 5000 - 25000
-          if (milliamps > 25000) {
-            milliamps = 25000;
-          } else if (milliamps < 5000) {
-            milliamps = 5000;
-          }
-
-          //Default Team Names
-          if (scoreboardTeamLeft.length() > 3) {
-            scoreboardTeamLeft = scoreboardTeamLeft.substring(0, 4);
-          } else if (scoreboardTeamLeft.length() < 1) {
-            scoreboardTeamLeft = "&V";
-          }
-          if (scoreboardTeamRight.length() > 3) {
-            scoreboardTeamRight = scoreboardTeamRight.substring(0, 4);
-          } else if (scoreboardTeamRight.length() < 1) {
-            scoreboardTeamRight = "&H";
-          }
-          defaultClockMode = clockMode;
-        } else {
-         #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("failed to load json config");
-         #endif
-          onboarding = true;
-        }
-        configFile.close();
-      } else {
-        onboarding = true;
-      }
-    } else {
-      // No config file found - set to onboarding
-      onboarding = true;
-    }
-
-    // LittleFS.end();  //End - need to prevent issue with OTA updates
-  } else {
+  if (!LittleFS.begin(FORMAT_LITTLEFS_IF_FAILED)) {
     //could not mount filesystem
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("failed to mount FS");
-        Serial.println("LittleFS Formatted. Restarting ESP.");
-    #endif
+    configFileError = "Could not mount LittleFS";
+    LOG_PRINTLN("failed to mount FS");
     onboarding = true;
+    return;
   }
+
+  LOG_PRINTLN("mounted file system");
+
+  if (!LittleFS.exists("/config.json")) {
+    // No config file found - set to onboarding
+    configFileError = "No config file found";
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+
+  LOG_PRINTLN("reading config file");
+  File configFile = LittleFS.open("/config.json", "r");
+  if (!configFile) {
+    configFileError = "Could not open config file for reading";
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+
+  size_t size = configFile.size();
+  if (size == 0) {
+    configFile.close();
+    configFileError = "Config file is empty";
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+
+  // Allocate a buffer to store contents of the file (plus room for a null terminator).
+  std::unique_ptr<char[]> buf(new (std::nothrow) char[size + 1]);
+  if (!buf) {
+    configFile.close();
+    configFileError = "Out of memory reading config file (" + String(size) + " bytes)";
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+
+  size_t bytesRead = configFile.readBytes(buf.get(), size);
+  configFile.close();
+  if (bytesRead != size) {
+    configFileError = "Short read of config file (" + String(bytesRead) + " of " + String(size) + " bytes)";
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+  buf[bytesRead] = '\0';
+
+  DynamicJsonDocument json(1024);
+  auto deserializeError = deserializeJson(json, buf.get());
+  if (deserializeError) {
+    configFileError = String("Could not parse config file: ") + deserializeError.c_str();
+    LOG_PRINTLN(configFileError);
+    onboarding = true;
+    return;
+  }
+
+  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
+    serializeJson(json, Serial);
+    Serial.println("\nparsed json");
+  #endif
+
+  // Read values here from LittleFS (use defaults for all values in case they don't exist to avoid potential boot loop)
+  //DON'T NEED TO STORE OR RECALL WIFI INFO - Written to flash automatically by library when successful connection.
+  deviceName = json["device_name"] | "MatrixClock";
+  defaultClockMode = ClockMode( json["clock_mode"] | 0);
+  milliamps = json["max_milliamps"] | 5000;
+  brightness = json["led_brightness"] | 64;
+
+  hourFormat = json["hour_format"] | 12;                  // 12 or 24
+  timeZone = json["time_zone"] | TIMEZONE;                // Custom tz string to use instead of offsets
+  int custom = json["use_custom_tz"] | 0;
+  if (custom == 1) {                                      // 1 = use custom offsets instead of timezone string (no auto-DST adjustments)
+    useCustomOffsets = true;
+  } else {
+    useCustomOffsets = false;
+  }
+  gmtOffsetHours = json["gmt_offset"] | -5;               // -5 = Eastern Standard Time (DST will be handled via NTP server)
+  dstOffsetHours = json["dst_offset"] | 1;                // 1 = 'spring forward'. Set to 0 if not observing Daylight Savings time.
+
+  ntpServer = json["ntp_server"] | "us.pool.ntp.org";     //Default ntp server to use for time sync
+  scoreboardTeamLeft = json["score_team_left"] | "&V";    
+  scoreboardTeamRight = json["score_team_right"] | "&H";  
+
+  int buzzer = json["use_buzzer"] | 1;
+  if (buzzer == 1) {
+    useBuzzer = true;
+  } else {
+    useBuzzer = false;
+  }
+      
+  webColorClock = json["clock_color"] | 0;        
+
+  //=== Set or calculate other globals =====
+  wifiHostName = deviceName;
+  clockMode = defaultClockMode;
+  //Assure milliamps between 5000 - 25000
+  if (milliamps > 25000) {
+    milliamps = 25000;
+  } else if (milliamps < 5000) {
+    milliamps = 5000;
+  }
+
+  //Default Team Names
+  if (scoreboardTeamLeft.length() > 3) {
+    scoreboardTeamLeft = scoreboardTeamLeft.substring(0, 4);
+  } else if (scoreboardTeamLeft.length() < 1) {
+    scoreboardTeamLeft = "&V";
+  }
+  if (scoreboardTeamRight.length() > 3) {
+    scoreboardTeamRight = scoreboardTeamRight.substring(0, 4);
+  } else if (scoreboardTeamRight.length() < 1) {
+    scoreboardTeamRight = "&H";
+  }
+  defaultClockMode = clockMode;
+
+  // LittleFS.end();  //End - need to prevent issue with OTA updates
 }
 
 //======================================
 // Write config file to flash (LittleFS)
 //======================================
-void writeConfigFile(bool restart_ESP) {
+bool writeConfigFile(bool restart_ESP) {
   //Write settings to LittleFS (reboot to save)
+  configFileError = "";
 
-  if (LittleFS.begin()) {
-    DynamicJsonDocument doc(1024);
-    doc.clear();
-    //Add any values to save to JSON document
-    doc["device_name"] = deviceName;
-    doc["clock_mode"] = defaultClockMode;
-    doc["max_milliamps"] = milliamps;
-    doc["led_brightness"] = brightness;
-
-    doc["hour_format"] = hourFormat;
-    doc["time_zone"] = timeZone;
-    doc["gmt_offset"] = gmtOffsetHours;
-    doc["dst_offset"] = dstOffsetHours;
-
-    doc["ntp_server"] = ntpServer;
-    doc["score_team_left"] = scoreboardTeamLeft;
-    doc["score_team_right"] = scoreboardTeamRight;
-
-    if (useBuzzer) {
-      doc["use_buzzer"] = 1;
-    } else {
-      doc["use_buzzer"] = 0;
-    }
-
-    doc["clock_color"] = webColorClock;
-
-    File configFile = LittleFS.open("/config.json", "w");
-    if (!configFile) {
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("failed to open config file for writing");
-      #endif
-      configFile.close();
-      return;
-    } else {
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        serializeJson(doc, Serial);
-      #endif
-      serializeJson(doc, configFile);
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("Settings saved.");
-      #endif
-      configFile.close();
-      // LittleFS.end();
-      if (restart_ESP) {
-        ESP.restart();
-      }
-    }
-  } else {
-//could not mount filesystem
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("failed to mount FS");
-    #endif
+  if (!LittleFS.begin()) {
+    //could not mount filesystem
+    configFileError = "Could not mount LittleFS";
+    LOG_PRINTLN("failed to mount FS");
+    return false;
   }
+
+  DynamicJsonDocument doc(1024);
+  doc.clear();
+  //Add any values to save to JSON document
+  doc["device_name"] = deviceName;
+  doc["clock_mode"] = defaultClockMode;
+  doc["max_milliamps"] = milliamps;
+  doc["led_brightness"] = brightness;
+
+  doc["hour_format"] = hourFormat;
+  doc["time_zone"] = timeZone;
+  doc["gmt_offset"] = gmtOffsetHours;
+  doc["dst_offset"] = dstOffsetHours;
+
+  doc["ntp_server"] = ntpServer;
+  doc["score_team_left"] = scoreboardTeamLeft;
+  doc["score_team_right"] = scoreboardTeamRight;
+
+  if (useBuzzer) {
+    doc["use_buzzer"] = 1;
+  } else {
+    doc["use_buzzer"] = 0;
+  }
+
+  doc["clock_color"] = webColorClock;
+
+  File configFile = LittleFS.open("/config.json", "w");
+  if (!configFile) {
+    configFileError = "Could not open config file for writing";
+    LOG_PRINTLN(configFileError);
+    return false;
+  }
+
+  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
+    serializeJson(doc, Serial);
+    Serial.println();
+  #endif
+  size_t expected = measureJson(doc);
+  size_t written = serializeJson(doc, configFile);
+  configFile.close();
+  // LittleFS.end();
+  if (written != expected) {
+    configFileError = "Short write of config file (" + String(written) + " of " + String(expected) + " bytes)";
+    LOG_PRINTLN(configFileError);
+    return false;
+  }
+
+  LOG_PRINTLN("Settings saved.");
+  if (restart_ESP) {
+    ESP.restart();
+  }
+  return true;
 }
 
 /* =========================
@@ -383,6 +431,9 @@ void webMainPage() {
     </head>\
     <body>";
     mainPage += "<h1>VAR_APP_NAME Onboarding</h1>";
+    if (onboardError.length() > 0) {
+      mainPage += "<p style=\"color: #cc0000;\"><b>Last attempt failed: </b>" + onboardError + "</p>";
+    }
     mainPage += "Please enter your WiFi information below. These are CASE-SENSITIVE and limited to 64 characters each.<br><br>";
     mainPage += "<form method=\"post\" enctype=\"application/x-www-form-urlencoded\" action=\"/onboard\">\
       <table>\
@@ -499,10 +550,13 @@ void webMainPage() {
  
   }
 
-  //JavaScript Section
-  mainPage += "<script>";
-  mainPage += homepage_js;
-  mainPage += "</script>";
+  //JavaScript Section (the onboarding page has no controls to drive)
+  if (!onboarding) {
+    mainPage += "<script>";
+    mainPage += utils_js;
+    mainPage += homepage_js;
+    mainPage += "</script>";
+  }
 
   mainPage += "</body></html>";
   mainPage.replace("VAR_APP_NAME", APPNAME);
@@ -877,25 +931,38 @@ void webPaceClockPage() {
 }
 
 void webViewConfigPage() {
-  LittleFS.begin();
-
-  if (LittleFS.exists("/config.json")) {
-      //file exists, reading and loading
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("reading config file");
-      #endif
-      File file = LittleFS.open("/config.json", "r");
-      String content;
-      while (file.available()) {
-        content += (char)file.read();
-      }
-      file.close();
-
-      server.send(200, "text/plain", content);
-  } else {
-    server.send(404, "text/plain", "Config file not found");
+  if (!LittleFS.begin()) {
+    LOG_PRINTLN("failed to mount FS");
+    server.send(500, "text/plain", "Could not mount LittleFS");
+    return;
   }
-  
+
+  if (!LittleFS.exists("/config.json")) {
+    server.send(404, "text/plain", "Config file not found");
+    return;
+  }
+
+  LOG_PRINTLN("reading config file");
+  File file = LittleFS.open("/config.json", "r");
+  if (!file) {
+    LOG_PRINTLN("failed to open config file for reading");
+    server.send(500, "text/plain", "Could not open config file for reading");
+    return;
+  }
+
+  String content;
+  while (file.available()) {
+    content += (char)file.read();
+  }
+  file.close();
+
+  if (content.length() < 1) {
+    server.send(500, "text/plain", "Config file is empty");
+    return;
+  }
+
+  server.send(200, "text/plain", content);
+
   //Dump a list of the files
   listFiles(LittleFS, "/", 1);  // Start at root, 1 level deep
 
@@ -903,18 +970,107 @@ void webViewConfigPage() {
 }
 
 // ============================
+//  Request Argument Validation
+// ============================
+bool isUnsignedInteger(const String str) {
+  if (str.length() < 1) return false;
+  for (unsigned int i = 0; i < str.length(); i++) {
+    if (!isDigit(str.charAt(i))) return false;
+  }
+  return true;
+}
+
+bool isBoolean(const String str) {
+  return (str == "1" || str == "0" || str == "true" || str == "false" || str == "True" || str == "False");
+}
+
+//Read a required unsigned numeric argument from the current request.
+//Sends an HTTP 400 response describing the problem and returns false when the
+//argument is missing, is not a number or falls outside of the allowed range.
+bool getUnsignedArg(const char * argName, unsigned long minValue, unsigned long maxValue, unsigned long &value) {
+  if (!server.hasArg(argName)) {
+    server.send(400, "text/plain", String("Missing '") + argName + "' parameter");
+    LOG_PRINTLN(String("Rejected request: missing '") + argName + "' parameter");
+    return false;
+  }
+  String rawValue = server.arg(argName);
+  if (!isUnsignedInteger(rawValue)) {
+    server.send(400, "text/plain", String("'") + argName + "' must be a whole number");
+    LOG_PRINTLN(String("Rejected request: '") + argName + "' is not a number (" + rawValue + ")");
+    return false;
+  }
+  unsigned long parsedValue = strtoul(rawValue.c_str(), NULL, 10);
+  if ((parsedValue < minValue) || (parsedValue > maxValue)) {
+    server.send(400, "text/plain", String("'") + argName + "' must be between " + String(minValue) + " and " + String(maxValue));
+    LOG_PRINTLN(String("Rejected request: '") + argName + "' out of range (" + rawValue + ")");
+    return false;
+  }
+  value = parsedValue;
+  return true;
+}
+
+// ============================
 //  Web Page Handlers
 // ============================
+void sendOnboardErrorPage(const String message) {
+  String errorPage = "<html><head>";
+  errorPage += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";
+  errorPage += "<title>VAR_APP_NAME Onboarding</title>\
+    <style>\
+      body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #000000; }\
+    </style>\
+    </head>\
+    <body>";
+  errorPage += "<h3>Onboarding could not be completed</h3>";
+  errorPage += "<p style=\"color: #cc0000;\">" + message + "</p>";
+  errorPage += "<a href=\"/\">Return to the onboarding page</a>";
+  errorPage += "</body></html>";
+  errorPage.replace("VAR_APP_NAME", APPNAME);
+  server.send(400, "text/html", errorPage);
+}
+
 void handleOnboard() {
   byte count = 0;
   bool wifiConnected = true;
   uint32_t currentMillis = millis();
   uint32_t pageDelay = currentMillis + 5000;
   String webPage = "";
+
+  //Validate the submitted values before responding: only one response can be sent
+  //per request, so any problem has to be reported before the 'please wait' page.
+  String submittedSSID = server.arg("ssid");
+  String submittedPW = server.arg("wifipw");
+  String submittedDeviceName = server.arg("devicename");
+  String submittedMilliamps = server.arg("maxmilliamps");
+  String validationError = "";
+  unsigned long submittedMilliampsValue = 0;
+
+  if (submittedSSID.length() < 1) {
+    validationError = "An SSID is required.";
+  } else if (submittedDeviceName.length() < 1) {
+    validationError = "A device name is required.";
+  } else if (!isUnsignedInteger(submittedMilliamps)) {
+    validationError = "Max milliamps must be a whole number.";
+  } else {
+    submittedMilliampsValue = strtoul(submittedMilliamps.c_str(), NULL, 10);
+    if ((submittedMilliampsValue < 5000) || (submittedMilliampsValue > 25000)) {
+      validationError = "Max milliamps must be between 5000 and 25000.";
+    }
+  }
+
+  if (validationError.length() > 0) {
+    onboardError = validationError;
+    LOG_PRINTLN("Onboarding rejected: " + validationError);
+    sendOnboardErrorPage(validationError);
+    return;
+  }
+
+  onboardError = "";
+
   //Output web page to show while trying wifi join
   webPage = "<html><head>\
     <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\ 
-    <meta http-equiv=\"refresh\" content=\"1\">";  //make page responsive and refresh once per second
+    <meta http-equiv=\"refresh\" content=\"45; url=/\">";  //make page responsive and return to the onboarding page once the attempt has finished
   webPage += "<title>VAR_APP_NAME Onboarding</title>\
       <style>\
         body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #000000; }\
@@ -924,7 +1080,7 @@ void handleOnboard() {
   webPage += "<h3>Attempting to connect to Wifi</h3><br>";
   webPage += "Please wait...  If WiFi connection is successful, device will reboot and you will be disconnected from the VAR_APP_NAME AP.<br><br>";
   webPage += "Reconnect to normal WiFi, obtain the device's new IP address and go to that site in your browser.<br><br>";
-  webPage += "If this page does remains after one minute, reset the controller and attempt the onboarding again.<br>";
+  webPage += "If the connection cannot be made, this page returns to the onboarding form and shows the reason for the failure.<br>";
   webPage += "</body></html>";
   webPage.replace("VAR_APP_NAME", APPNAME);
   server.send(200, "text/html", webPage);
@@ -933,11 +1089,10 @@ void handleOnboard() {
   }
 
   //Handle initial onboarding - called from main page
-  //Get vars from web page
-  wifiSSID = server.arg("ssid");
-  wifiPW = server.arg("wifipw");
-  deviceName = server.arg("devicename");
-  milliamps = server.arg("maxmilliamps").toInt();
+  wifiSSID = submittedSSID;
+  wifiPW = submittedPW;
+  deviceName = submittedDeviceName;
+  milliamps = submittedMilliampsValue;
   wifiHostName = deviceName;
 
   //Attempt wifi connection
@@ -975,9 +1130,18 @@ void handleOnboard() {
     count++;
   }
 
-  if (wifiConnected) {
-    //Save settings to LittleFS and reboot
-    writeConfigFile(true);
+  if (!wifiConnected) {
+    onboardError = "Could not connect to WiFi network '" + wifiSSID + "'. Check the SSID and password and try again.";
+    //Bring the access point back up so the onboarding page stays reachable after a failed attempt
+    setupSoftAP();
+    return;
+  }
+
+  //Save settings to LittleFS and reboot (writeConfigFile restarts on success)
+  if (!writeConfigFile(true)) {
+    onboardError = "Connected to WiFi but could not save the settings: " + configFileError;
+    LOG_PRINTLN(onboardError);
+    setupSoftAP();
   }
 }
 
@@ -1043,14 +1207,11 @@ void handleRstShotClk() {
 }
 
 void handleEditShotClk() {
+  unsigned long newTimeValue = 0;
+  if (!getUnsignedArg("time", 0, MAX_SHOT_CLK_MILLISECS, newTimeValue)) return;
 
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    shotClkMilliSecCnt = newTimeValue;
-  }
+  //Edit the Shot Clock
+  shotClkMilliSecCnt = newTimeValue;
 
   //If the shot clock is greater than the game clock then make them equal
   if(gameClkMilliSecCnt < shotClkMilliSecCnt) {
@@ -1102,14 +1263,11 @@ void handleRstGameClk() {
 }
 
 void handleEditGameClk() {
+  unsigned long newTimeValue = 0;
+  if (!getUnsignedArg("time", 0, MAX_GAME_CLK_MILLISECS, newTimeValue)) return;
 
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    gameClkMilliSecCnt = newTimeValue;
-  }
+  //Edit the Game Clock
+  gameClkMilliSecCnt = newTimeValue;
 
   displayGameClkValue(round((float(gameClkMilliSecCnt))/1000), CRGB::Green);
   lastGameClkMilliSecCnt = gameClkMilliSecCnt;
@@ -1163,13 +1321,11 @@ void handleToggleRunPaceClk() {
 }
 
 void handleEditPaceClk() {
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    paceClkMilliSecCnt = newTimeValue;
-  }
+  unsigned long newTimeValue = 0;
+  if (!getUnsignedArg("time", 0, MAX_PACE_CLK_MILLISECS, newTimeValue)) return;
+
+  //Edit the Pace Clock
+  paceClkMilliSecCnt = newTimeValue;
 
   displayPaceClkValue(round((float(paceClkMilliSecCnt))/1000), CRGB::Green);
   lastPaceClkMilliSecCnt = paceClkMilliSecCnt;
@@ -1183,28 +1339,33 @@ void handleEditPaceClk() {
 }
 
 void handleTogglePaceCountdown() {
-  if (server.hasArg("paceCountdown")) {
-    // Get the value of the 'paceCountdown' parameter as a string
-    String paceCountdownString = server.arg("paceCountdown");
-    paceCountdown = stringToBool(paceCountdownString);
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("paceCountdownString = " + paceCountdownString);
-    Serial.println("paceCountdown = " + String(paceCountdown));
-  #endif
+  if (!server.hasArg("paceCountdown")) {
+    server.send(400, "text/plain", "Missing 'paceCountdown' parameter");
+    LOG_PRINTLN("Rejected request: missing 'paceCountdown' parameter");
+    return;
   }
+
+  String paceCountdownString = server.arg("paceCountdown");
+  if (!isBoolean(paceCountdownString)) {
+    server.send(400, "text/plain", "'paceCountdown' must be true or false");
+    LOG_PRINTLN("Rejected request: 'paceCountdown' is not a boolean (" + paceCountdownString + ")");
+    return;
+  }
+
+  paceCountdown = stringToBool(paceCountdownString);
+  LOG_PRINTLN("paceCountdown = " + String(paceCountdown));
+
   server.send(200, "text/plain", "OK");
 }
 
 void handleSetPaceRolloverVal() {
-  if (server.hasArg("paceClkRolloverCnt")) {
-    // Get the value of the 'paceClkRolloverMilliSecCnt' parameter as a string
-    String paceClkRolloverCntString = server.arg("paceClkRolloverCnt");
-    paceClkRolloverMilliSecCnt = 1000*paceClkRolloverCntString.toInt();
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("paceClkRolloverCntString = " + paceClkRolloverCntString);
-      Serial.println("paceClkRolloverMilliSecCnt = " + String(paceClkRolloverMilliSecCnt));
-    #endif
-  }
+  //A rollover of zero would make the pace clock roll over on every update
+  unsigned long paceClkRolloverCnt = 0;
+  if (!getUnsignedArg("paceClkRolloverCnt", 1, MAX_PACE_CLK_MILLISECS / 1000, paceClkRolloverCnt)) return;
+
+  paceClkRolloverMilliSecCnt = 1000 * paceClkRolloverCnt;
+  LOG_PRINTLN("paceClkRolloverMilliSecCnt = " + String(paceClkRolloverMilliSecCnt));
+
   server.send(200, "text/plain", "OK");
 }
 
@@ -1251,18 +1412,23 @@ void setupWebHandlers() {
     WIFI SETUP 
    =====================================
 */
-void setupSoftAP() {
+bool setupSoftAP() {
   //for onboarding
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(deviceName + "_AP");
+  if (!WiFi.softAP(deviceName + "_AP")) {
+    LOG_PRINTLN("Could not start the SoftAP - onboarding page is unreachable");
+    return false;
+  }
   IPAddress Ip(192, 168, 4, 1);
   IPAddress NMask(255, 255, 255, 0);
-  WiFi.softAPConfig(Ip, Ip, NMask);
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-  Serial.println("SoftAP Created");
-  Serial.println("Web server starting...");
-#endif
+  if (!WiFi.softAPConfig(Ip, Ip, NMask)) {
+    LOG_PRINTLN("Could not configure the SoftAP address");
+    return false;
+  }
+  LOG_PRINTLN("SoftAP Created");
+  LOG_PRINTLN("Web server starting...");
   // server.begin();
+  return true;
 }
 
 bool setupWifi() {
@@ -1313,7 +1479,11 @@ void setup() {
   Serial.begin(115200);
   Serial.println("Starting setup...");
 #endif
-  esp_netif_init();
+  esp_err_t netifError = esp_netif_init();
+  if (netifError != ESP_OK) {
+    LOG_PRINT("esp_netif_init failed: ");
+    LOG_PRINTLN(esp_err_to_name(netifError));
+  }
   setupWebHandlers();
   delay(500);
 
@@ -1333,12 +1503,15 @@ void setup() {
         Serial.println("Entering Onboarding setup...");
     #endif
       LEDs[0] = CRGB::Blue; FastLED.show(); //TODO: In the future I should display an onboarding message on the LED Panel
-      setupSoftAP();
+      if (!setupSoftAP()) {
+        LEDs[0] = CRGB::Red; FastLED.show();
+      }
   } else if (!setupWifi()) {
     #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
         Serial.println("Wifi connect failed. Reentering onboarding...");
     #endif
     LEDs[0] = CRGB::Red; FastLED.show(); //TODO: In the future I should display an onboarding message on the LED Panel
+    onboardError = "Could not connect to the saved WiFi network. Please onboard the device again.";
     setupSoftAP();
     onboarding = true;
   }
@@ -1365,11 +1538,15 @@ void setup() {
   // esp_now_add_peer(&peerInfo);
   // esp_now_register_send_cb(onSend);
 
-  LittleFS.begin();
-  server.serveStatic("/style.css", LittleFS, "/style.css");
-  server.serveStatic("/pace_clk", LittleFS, "/pace_clk.html");
-  server.serveStatic("/utils.js", LittleFS, "/utils.js");
-  server.serveStatic("/pace_clk.js", LittleFS, "/pace_clk.js");
+  if (LittleFS.begin()) {
+    server.serveStatic("/style.css", LittleFS, "/style.css");
+    server.serveStatic("/pace_clk", LittleFS, "/pace_clk.html");
+    server.serveStatic("/utils.js", LittleFS, "/utils.js");
+    server.serveStatic("/pace_clk.js", LittleFS, "/pace_clk.js");
+  } else {
+    //Without the filesystem the static pace clock files cannot be served
+    LOG_PRINTLN("failed to mount FS - static files (pace clock) will not be available");
+  }
   server.begin();
 };
 
@@ -1471,6 +1648,11 @@ void disableShotClkValue() {
 }
 
 void displayShotClkValue(int value, CRGB color) {
+    //Only two digits are available on the matrix
+    if ((value < 0) || (value > 99)) {
+      LOG_PRINTLN("Shot clock value out of range: " + String(value));
+      value = constrain(value, 0, 99);
+    }
     displayShotClkDigit(value/10,1,color); //Tens Place
     displayShotClkDigit(value%10,0,color); //Ones Place
 }
@@ -1523,6 +1705,12 @@ void disableGameClkValue() {
 }
 
 void displayGameClkValue(int min, int sec, CRGB color) {
+  //Only one minute digit and two second digits are available on the matrix
+  if ((min < 0) || (min > 9) || (sec < 0) || (sec > 59)) {
+    LOG_PRINTLN("Game clock value out of range: " + String(min) + ":" + String(sec));
+    min = constrain(min, 0, 9);
+    sec = constrain(sec, 0, 59);
+  }
   displayGameClkDigit(min%10,2,color); //Ones Minutes
   displayGameClkSeparator(CRGB::Green); //":"  TODO this only need to be called when the game clk is first enabled
   displayGameClkDigit(sec/10,1,color); //Tens Seconds
@@ -1602,6 +1790,11 @@ void disablePaceClkValue() {
 }
 
 void displayPaceClkValue(int value, CRGB color) {
+    //Only two digits are available on the matrix
+    if ((value < 0) || (value > 99)) {
+      LOG_PRINTLN("Pace clock value out of range: " + String(value));
+      value = constrain(value, 0, 99);
+    }
     displayPaceClkDigit(value/10,1,color); //Tens Place
     displayPaceClkDigit(value%10,0,color); //Ones Place
 }

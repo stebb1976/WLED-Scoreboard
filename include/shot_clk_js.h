@@ -12,23 +12,35 @@ let rstShotClkCnt = RESET_SHOT_CLK_VAL; // Set the Reset state
 const shotClkTimerElement = document.getElementById('shotClkTimer');
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnRunShotClk').addEventListener('click', toggleRunShotClk);
-  document.getElementById('btnRstShotClk').addEventListener('click', rstShotClk);
-  document.getElementById('btnEditShotClk').addEventListener('click', editShotClk);
+  bindEvent('btnRunShotClk', 'click', toggleRunShotClk);
+  bindEvent('btnRstShotClk', 'click', rstShotClk);
+  bindEvent('btnEditShotClk', 'click', editShotClk);
 });
 
 function toggleRunShotClk() {
+  const previousShotClkEn = shotClkEn;
+  const previousGameClkEn = typeof gameClkEn === 'undefined' ? undefined : gameClkEn;
   shotClkEn = !shotClkEn; 
   setShotClkButtonState();
-  fetch('/toggleRunShotClk');
 
   if (syncGameAndShotClks) {
     gameClkEn = shotClkEn;
     setGameClkButtonState();
   }
+
+  sendCommand('/toggleRunShotClk').catch(() => {
+    //The controller did not accept the command, so show the state it is still in
+    shotClkEn = previousShotClkEn;
+    setShotClkButtonState();
+    if (previousGameClkEn !== undefined) {
+      gameClkEn = previousGameClkEn;
+      setGameClkButtonState();
+    }
+  });
 }
 
 function rstShotClk() {
+  const previousShotClkCnt = shotClkCnt;
   //If the shot clock is greater than the game clock then make them equal
   if (typeof gameClkCnt === 'undefined') {
     shotClkCnt = rstShotClkCnt;
@@ -36,7 +48,7 @@ function rstShotClk() {
     if(rstShotClkCnt > gameClkCnt) shotClkCnt = gameClkCnt;
     else shotClkCnt = rstShotClkCnt;
   }
-  fetch('/rstShotClk');
+  sendCommand('/rstShotClk').catch(() => { shotClkCnt = previousShotClkCnt; });
 }
 
 function editShotClk() {
@@ -44,19 +56,22 @@ function editShotClk() {
   //Check for a valid format
   if (timeStr !== null) {
     const seconds = parseInt(timeStr, 10);
-    if (!isNaN(seconds) && seconds >= 0) {
+    //The matrix has two shot clock digits, so 99 seconds is the largest value
+    if (!isNaN(seconds) && seconds >= 0 && seconds <= 99) {
       // Convert to milliseconds and update the countdown
       const totalMilliseconds = seconds * 1000;
+      const previousShotClkCnt = shotClkCnt;
       shotClkCnt = totalMilliseconds;
-      fetch(`/editShotClk?time=${totalMilliseconds}`);
+      sendCommand(`/editShotClk?time=${totalMilliseconds}`).catch(() => { shotClkCnt = previousShotClkCnt; });
     } else {
-      alert("Invalid time. Please enter a valid time in ss format.");
+      alert("Invalid time. Please enter a whole number of seconds between 0 and 99.");
     }
   }
 }
 
 function setShotClkButtonState() {
-  const btnRunShotClk = document.getElementById('btnRunShotClk');
+  const btnRunShotClk = getElement('btnRunShotClk');
+  if (!btnRunShotClk) return;
   if (shotClkEn) {
     btnRunShotClk.style.backgroundColor = '#c9535a';
     btnRunShotClk.textContent = 'Stop';

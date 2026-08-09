@@ -33,35 +33,13 @@ function rstGameClk() {
 }
 
 function editGameClk() {
-  let timeStr = prompt("Enter Game Clock Time in m:ss");
-  //Check for a valid format
-  if (timeStr !== null) {
-    const timeParts = timeStr.split(":");
-    if (timeParts.length === 2) {
-      const minutes = parseInt(timeParts[0], 10);
-      const seconds = parseInt(timeParts[1], 10);
-      if (!isNaN(minutes) && !isNaN(seconds) && minutes >= 0 && seconds >= 0 && seconds < 60) {
-        // Convert to milliseconds and update the countdown
-        const totalMilliseconds = (minutes * 60 + seconds) * 1000;
-        gameClkCnt = totalMilliseconds;
-        fetch(`/editGameClk?time=${totalMilliseconds}`);
-      } else {
-        alert("Invalid time. Please enter a valid time in m::ss format.");
-      }
-    } else {
-      alert("Invalid format. Please use m::ss format.");
-    }
-  }
+  const totalMilliseconds = promptMinutesSecondsAsMillis("Enter Game Clock Time in m:ss");
+  if (totalMilliseconds === null) return;
+  gameClkCnt = totalMilliseconds;
+  fetch(`/editGameClk?time=${totalMilliseconds}`);
 }
 
 function setGameClkButtonState() {
-  const btnRunGameClk = document.getElementById('btnRunGameClk');
-  if (gameClkEn) {
-    btnRunGameClk.style.backgroundColor = '#c9535a';
-    btnRunGameClk.textContent = 'Stop';
-  } else {
-    btnRunGameClk.style.backgroundColor = '#63de3e';
-    btnRunGameClk.textContent = 'Run';
-  }
+  setRunStopButtonState('btnRunGameClk', gameClkEn);
 }
 )=====";

@@ -31,10 +31,10 @@ const interval = setInterval(() => {
     }
   }
   paceClkTimerElement.textContent = paceClkCnt; // Update the timer 
-}, 100); // Update every second
+}, CLK_TICK_MILLIS);
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnHome').addEventListener('click', () => { location.href = './'; });
+  initHomeButton();
   document.getElementById('btnRunPaceClk').addEventListener('click', toggleRunPaceClk);
   document.getElementById('btnRstPaceClk').addEventListener('click', rstPaceClk);
   document.getElementById('btnEditPaceClk').addEventListener('click', editPaceClk);
@@ -57,30 +57,14 @@ function rstPaceClk() {
 }
 
 function editPaceClk() {
-  let timeStr = prompt("Enter pace Clock Time in seconds");
-  //Check for a valid format
-  if (timeStr !== null) {
-    const seconds = parseInt(timeStr, 10);
-    if (!isNaN(seconds) && seconds >= 0) {
-      // Convert to milliseconds and update the countdown
-      const totalMilliseconds = seconds * 1000;
-      paceClkMilliSecCnt = totalMilliseconds;
-      fetch(`/editPaceClk?time=${totalMilliseconds}`);
-    } else {
-      alert("Invalid time. Please enter a valid time in ss format.");
-    }
-  }
+  const totalMilliseconds = promptSecondsAsMillis("Enter pace Clock Time in seconds");
+  if (totalMilliseconds === null) return;
+  paceClkMilliSecCnt = totalMilliseconds;
+  fetch(`/editPaceClk?time=${totalMilliseconds}`);
 }
 
 function setPaceClkButtonState() {
-  const btnRunPaceClk = document.getElementById('btnRunPaceClk');
-  if (paceClkEn) {
-    btnRunPaceClk.style.backgroundColor = '#c9535a';
-    btnRunPaceClk.textContent = 'Stop';
-  } else {
-    btnRunPaceClk.style.backgroundColor = '#63de3e';
-    btnRunPaceClk.textContent = 'Run';
-  }
+  setRunStopButtonState('btnRunPaceClk', paceClkEn);
 }
 
 function getPaceCountdown() {
@@ -144,13 +128,6 @@ function nextInterval() {
 
 document.addEventListener('DOMContentLoaded', () => {
   const countdownEl = document.getElementById('paceClkTimer');
-
-  // helper to format MM:SS
-  function formatTime(sec) {
-    const m = Math.floor(sec/60).toString().padStart(2,'0');
-    const s = (sec%60).toString().padStart(2,'0');
-    return `${m}:${s}`;
-  }
 
   // updated countdown() that drives the bottom bar
   function countdown(seconds) {

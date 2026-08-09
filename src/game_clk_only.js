@@ -3,13 +3,8 @@
 //Create internal timers to update the display
 const interval = setInterval(() => {
   // Game Clock Timer
-  if(gameClkEn) {
-    gameClkCnt = gameClkCnt - 100; // Decrease countdown by 10 milliseconds
-    if (gameClkCnt < 0)  gameClkCnt = 0;
-  } 
+  gameClkCnt = tickCountdownMillis(gameClkCnt, gameClkEn);
   gameTimerElement.textContent = formatTime(Math.round(gameClkCnt/1000)); // Update the timer display
-}, 100); // Update every second
+}, CLK_TICK_MILLIS);
 
-document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnHome').addEventListener('click', () => { location.href = './'; });
-});
+document.addEventListener("DOMContentLoaded", initHomeButton);

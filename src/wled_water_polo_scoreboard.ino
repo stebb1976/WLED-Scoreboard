@@ -39,6 +39,16 @@
 #define WIFIMODE 2                                    // 0 = Only Soft Access Point, 1 = Only connect to local WiFi network with UN/PW, 2 = Both (both needed for onboarding)
 #define SERIAL_DEBUG 1                                // 0 = Disable (must be disabled if using RX/TX pins), 1 = enable
 #define FORMAT_LITTLEFS_IF_FAILED true                // DO NOT CHANGE
+
+#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
+  #define DEBUG_PRINT(x)      Serial.print(x)
+  #define DEBUG_PRINTLN(x)    Serial.println(x)
+  #define DEBUG_SERIALIZE(doc) serializeJson(doc, Serial)
+#else
+  #define DEBUG_PRINT(x)
+  #define DEBUG_PRINTLN(x)
+  #define DEBUG_SERIALIZE(doc)
+#endif
 // ==============================================================================================
 //  *** REVIEW AND UPDATE THESE VARIABLES TO MATCH YOUR ENVIRONMENT/BUILD ***
 // ==============================================================================================
@@ -50,6 +60,14 @@
 #define MAX_NUM_LEDS_PER_SEGMENT 5 //Max Number of LEDs in each 7 segment digit
 #define NUM_SEPARATOR_SEGS 2 //Number of segments in the separator (colon) for game clock
 #define PIXELS_PER_SEPARATOR_SEG 2
+
+//Web page colors
+#define PAGE_BACKGROUND_COLOR "#cccccc"
+#define RUN_BUTTON_COLOR "#63de3e"
+#define STOP_BUTTON_COLOR "#c9535a"
+#define MODE_ACTIVE_COLOR "#95f595"
+#define MODE_INACTIVE_COLOR "#d6c9d6"
+#define HTML_LINE_SPACE "<br><br>"
 
 enum ClockMode {
     GameAndShotClkMode,    
@@ -152,6 +170,9 @@ bool runPaceClk;
 bool enPaceClk;   //Display pace clock on matrix
 bool paceCountdown = false;
 
+//Pixel positions of the seven segments of one digit (negative one indicates an unused pixel)
+typedef int SevenSegPixelPos[7][MAX_NUM_LEDS_PER_SEGMENT];
+
 //---- Create arrays for characters: These turn on indiviual pixels to create letters/numbers
 //7 segments Digits
 //Segment Order
@@ -172,12 +193,12 @@ unsigned long SevenSegDigits[10] = {
 
 //Pixel Locations for 7 segment digits.
 // Negative one indicates and unsed pixel
-int shotClkPixelPos[2][7][MAX_NUM_LEDS_PER_SEGMENT] = {
+SevenSegPixelPos shotClkPixelPos[2] = {
   {{974,961,958,945,-1},{945,944,79,78, 77},{77,76,75,74,73},{73,70,57,54,-1},{54,53,52,51,50},{50,49,48,975,974},{50,61,66,77,-1}},  //[0] Unit Seconds
   {{1009,1006,993,990,-1},{990,991,32,33,34},{34,35,36,37,38},{38,25,22,9,-1},{9,10,11,12,13},{13,14,15,1008,1009},{13,18,29,34,-1}},  //[1] Ten Seconds
   };
 
-int gameClkPixelPos[3][7][MAX_NUM_LEDS_PER_SEGMENT] = {
+SevenSegPixelPos gameClkPixelPos[3] = {
   {{545,542,529,526,-1},{526,527,496,497,498},{497,499,500,501,502},{502,489,486,473,-1},{473,474,475,476,477},{477,478,479,544,545},{477,482,493,498,-1}},  //[0] Unit Seconds
   {{590,577,574,561,-1},{561,560,463,462,461},{461,460,459,458,457},{457,454,441,438,-1},{438,437,436,435,434},{434,433,432,591,590},{434,445,450,461,-1}},  //[1] Ten Second
   {{641,638,625,622,-1},{622,623,400,401,402},{402,403,404,405,406},{406,393,390,377,-1},{377,378,379,380,381},{381,382,383,640,641},{381,386,397,402,-1}},  //[2] Unit Minutes
@@ -188,13 +209,14 @@ int gameClkSeparatorPixelPos[NUM_SEPARATOR_SEGS][PIXELS_PER_SEPARATOR_SEG] = {
   {420,421},  //[1] Bottom Separator
   };
 
-int paceClkPixelPos[2][7][MAX_NUM_LEDS_PER_SEGMENT] = {
+SevenSegPixelPos paceClkPixelPos[2] = {
   {{974,961,958,945,-1},{945,944,79,78, 77},{77,76,75,74,73},{73,70,57,54,-1},{54,53,52,51,50},{50,49,48,975,974},{50,61,66,77,-1}},  //[0] Unit Seconds
   {{1009,1006,993,990,-1},{990,991,32,33,34},{34,35,36,37,38},{38,25,22,9,-1},{9,10,11,12,13},{13,14,15,1008,1009},{13,18,29,34,-1}},  //[1] Ten Seconds
   };
 
 //Forward Declarations
 void listFiles(fs::FS &fs, const char * dirname, uint8_t levels);
+bool waitForWifiConnection(const char * failureMessage);
 
 //=======================================
 // Read config file from flash (LittleFS)
@@ -202,19 +224,13 @@ void listFiles(fs::FS &fs, const char * dirname, uint8_t levels);
 void readConfigFile() {
 
   if (LittleFS.begin(FORMAT_LITTLEFS_IF_FAILED)) {
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("mounted file system");
-    #endif
+    DEBUG_PRINTLN("mounted file system");
     if (LittleFS.exists("/config.json")) {
       //file exists, reading and loading
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("reading config file");
-      #endif
+      DEBUG_PRINTLN("reading config file");
       File configFile = LittleFS.open("/config.json", "r");
       if (configFile) {
-        #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-                Serial.println("opened config file");
-        #endif
+        DEBUG_PRINTLN("opened config file");
         size_t size = configFile.size();
         // Allocate a buffer to store contents of the file.
         std::unique_ptr<char[]> buf(new char[size]);
@@ -225,9 +241,7 @@ void readConfigFile() {
         serializeJson(json, Serial);
         if (!deserializeError) {
 
-          #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-                    Serial.println("\nparsed json");
-          #endif
+          DEBUG_PRINTLN("\nparsed json");
           // Read values here from LittleFS (use defaults for all values in case they don't exist to avoid potential boot loop)
           //DON'T NEED TO STORE OR RECALL WIFI INFO - Written to flash automatically by library when successful connection.
           deviceName = json["device_name"] | "MatrixClock";
@@ -282,9 +296,7 @@ void readConfigFile() {
           }
           defaultClockMode = clockMode;
         } else {
-         #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("failed to load json config");
-         #endif
+         DEBUG_PRINTLN("failed to load json config");
           onboarding = true;
         }
         configFile.close();
@@ -299,10 +311,8 @@ void readConfigFile() {
     // LittleFS.end();  //End - need to prevent issue with OTA updates
   } else {
     //could not mount filesystem
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("failed to mount FS");
-        Serial.println("LittleFS Formatted. Restarting ESP.");
-    #endif
+    DEBUG_PRINTLN("failed to mount FS");
+    DEBUG_PRINTLN("LittleFS Formatted. Restarting ESP.");
     onboarding = true;
   }
 }
@@ -341,19 +351,13 @@ void writeConfigFile(bool restart_ESP) {
 
     File configFile = LittleFS.open("/config.json", "w");
     if (!configFile) {
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("failed to open config file for writing");
-      #endif
+      DEBUG_PRINTLN("failed to open config file for writing");
       configFile.close();
       return;
     } else {
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        serializeJson(doc, Serial);
-      #endif
+      DEBUG_SERIALIZE(doc);
       serializeJson(doc, configFile);
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("Settings saved.");
-      #endif
+      DEBUG_PRINTLN("Settings saved.");
       configFile.close();
       // LittleFS.end();
       if (restart_ESP) {
@@ -362,26 +366,99 @@ void writeConfigFile(bool restart_ESP) {
     }
   } else {
 //could not mount filesystem
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("failed to mount FS");
-    #endif
+    DEBUG_PRINTLN("failed to mount FS");
   }
+}
+
+/* =========================
+    HTML BUILDING BLOCKS
+   =========================*/
+//Opening tags, responsive viewport and page style shared by every page
+String htmlPageStart(const String &title, const String &textColor, const String &extraHead) {
+  String html = "<html><head>";
+  html += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";  //make page responsive
+  html += extraHead;
+  html += "<title>" + title + "</title>";
+  html += "<style>body { background-color: " PAGE_BACKGROUND_COLOR "; font-family: Arial, Helvetica, Sans-Serif; Color: " + textColor + "; }</style>";
+  html += "</head><body>";
+  return html;
+}
+
+String htmlPageStart(const String &title, const String &textColor) {
+  return htmlPageStart(title, textColor, "");
+}
+
+String htmlControlButton(const String &id, const String &label, const String &backgroundColor) {
+  String html = "<button type=\"button\" id=\"" + id + "\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px;";
+  if (backgroundColor.length() > 0) {
+    html += " background-color: " + backgroundColor + ";";
+  }
+  html += "\">" + label + "</button>";
+  return html;
+}
+
+String htmlRunStopButton(const String &id, bool running) {
+  return htmlControlButton(id, running ? "Stop" : "Run", running ? STOP_BUTTON_COLOR : RUN_BUTTON_COLOR);
+}
+
+String htmlHomeButton() {
+  return htmlControlButton("btnHome", "Home", RUN_BUTTON_COLOR);
+}
+
+//Mode/navigation button on the main page
+String htmlModeButton(const String &id, const String &label, const String &href, bool active) {
+  String html = "<td><button id=\"" + id + "\" style=\"font-size: 20px; ";
+  html += active ? "background-color: " MODE_ACTIVE_COLOR "; font-weight: bold; " : "background-color: " MODE_INACTIVE_COLOR "; ";
+  html += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = '" + href + "';\">" + label + "</button></td>";
+  return html;
+}
+
+//Reset/Run/Display/Edit block shared by all of the clock control pages.
+//name is the clock's button suffix, e.g. "GameClk" -> btnRstGameClk/btnRunGameClk/btnEditGameClk/gameClkTimer
+String htmlClkControls(const String &heading, const String &name, bool running) {
+  String timerId = name;
+  timerId.setCharAt(0, tolower(name.charAt(0)));
+  timerId += "Timer";
+
+  String html = "<H1>" + heading + "</H1>";
+  html += htmlControlButton("btnRst" + name, "Reset", "");
+  html += HTML_LINE_SPACE;
+  html += htmlRunStopButton("btnRun" + name, running);
+  html += HTML_LINE_SPACE;
+  html += "<div id=\"" + timerId + "\" style=\"font-size: 48px; color: black; \"></div>";
+  html += htmlControlButton("btnEdit" + name, "Edit", "");
+  html += HTML_LINE_SPACE;
+  return html;
+}
+
+String htmlGameClkControls() {
+  return htmlClkControls("Game Clock Controls", "GameClk", syncGameAndShotClks ? (runGameClk|runShotClk) : runGameClk);
+}
+
+String htmlShotClkControls() {
+  return htmlClkControls("Shot Clock Controls", "ShotClk", syncGameAndShotClks ? (runGameClk|runShotClk) : runShotClk);
+}
+
+void replaceGameClkPlaceholders(String &page) {
+  page.replace("INITIAL_GAME_CLK_VAL", String(gameClkMilliSecCnt));
+  page.replace("RESET_GAME_CLK_VAL", String(gameClkMilliSecRstCnt));
+  page.replace("GAME_CLK_ENABLE", String(runGameClk));
+}
+
+void replaceShotClkPlaceholders(String &page) {
+  page.replace("INITIAL_SHOT_CLK_VAL", String(shotClkMilliSecCnt));
+  page.replace("RESET_SHOT_CLK_VAL", String(shotClkMilliSecRstCnt));
+  page.replace("SHOT_CLK_ENABLE", String(runShotClk));
 }
 
 /* =========================
     PRIMARY WEB PAGES
    =========================*/
 void webMainPage() {
-  String mainPage = "<html><head>";
-  mainPage += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";  //make page responsive
+  String mainPage;
   if (onboarding) {
     //Show portal/onboarding page
-    mainPage += "<title>VAR_APP_NAME Onboarding</title>\
-    <style>\
-      body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #000000; }\
-    </style>\
-    </head>\
-    <body>";
+    mainPage = htmlPageStart("VAR_APP_NAME Onboarding", "#000000");
     mainPage += "<h1>VAR_APP_NAME Onboarding</h1>";
     mainPage += "Please enter your WiFi information below. These are CASE-SENSITIVE and limited to 64 characters each.<br><br>";
     mainPage += "<form method=\"post\" enctype=\"application/x-www-form-urlencoded\" action=\"/onboard\">\
@@ -420,12 +497,7 @@ void webMainPage() {
 
   } else {
     //Normal Settings Page
-    mainPage += "<title>VAR_APP_NAME Main Page</title>\
-    <style>\
-      body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #0000ff; }\
-    </style>\
-    </head>\
-    <body>";
+    mainPage = htmlPageStart("VAR_APP_NAME Main Page", "#0000ff");
     mainPage += "<H1>VAR_APP_NAME Settings and Options</H1>";
     mainPage += "Firmware Version: VAR_CURRENT_VER<br><br>";
     mainPage += "<table border=\"1\" >";
@@ -452,51 +524,16 @@ void webMainPage() {
     mainPage += "<td>&nbsp;</td><td>&nbsp;</td>";
     mainPage += "</tr><tr><td>&nbsp;</td></tr><tr>";
 
-    //Shot Clock Only Mode
-    mainPage += "<td><button id=\"btnclock\" style=\"font-size: 20px; ";
-    if (clockMode == ShotClkMode) {
-      mainPage += "background-color: #95f595; font-weight: bold; ";
-    } else {
-      mainPage += "background-color: #d6c9d6; ";
-    }
-    mainPage += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = './shot_clock';\">Shot Clock</button></td>";
-  
-    //Game Clock Only Mode
-    mainPage += "<td><button id=\"btnclock\" style=\"font-size: 20px; ";
-    if (clockMode == GameClkMode) {
-      mainPage += "background-color: #95f595; font-weight: bold; ";
-    } else {
-      mainPage += "background-color: #d6c9d6; ";
-    }
-    mainPage += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = './game_clock';\">Game Clock</button></td>";
-  
-    //Game and Shot Clock Mode
-    mainPage += "<td><button id=\"btnclock\" style=\"font-size: 20px; ";
-    if (clockMode == GameAndShotClkMode) {
-      mainPage += "background-color: #95f595; font-weight: bold; ";
-    } else {
-      mainPage += "background-color: #d6c9d6; ";
-    }
-    mainPage += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = './game_and_shot_clk';\">Game & Shot Clock</button></td>";
- 
-    mainPage += "<br><br>";    //Line Space
+    mainPage += htmlModeButton("btnclock", "Shot Clock", "./shot_clock", clockMode == ShotClkMode);
+    mainPage += htmlModeButton("btnclock", "Game Clock", "./game_clock", clockMode == GameClkMode);
+    mainPage += htmlModeButton("btnclock", "Game &amp; Shot Clock", "./game_and_shot_clk", clockMode == GameAndShotClkMode);
+    mainPage += HTML_LINE_SPACE;
 
-    //Pace Clock Mode
-    mainPage += "<td><button id=\"btnclock\" style=\"font-size: 20px; ";
-    if (clockMode == PaceClkMode) {
-      mainPage += "background-color: #95f595; font-weight: bold; ";
-    } else {
-      mainPage += "background-color: #d6c9d6; ";
-    }
-    mainPage += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = './pace_clk';\">Pace Clock</button></td>";
- 
-    mainPage += "<br><br>";    //Line Space
+    mainPage += htmlModeButton("btnclock", "Pace Clock", "./pace_clk", clockMode == PaceClkMode);
+    mainPage += HTML_LINE_SPACE;
 
     //Display JSON Config File
-    mainPage += "<td><button id=\"btnDisplayConfigFile\" style=\"font-size: 20px; ";
-    mainPage += "background-color: #95f595; font-weight: bold; ";
-    mainPage += "text-align: center; border-radius: 8px; width: 140px; height: 60px;\" onclick=\"location.href = './view_config';\">View Config</button></td>";
- 
+    mainPage += htmlModeButton("btnDisplayConfigFile", "View Config", "./view_config", true);
   }
 
   //JavaScript Section
@@ -513,55 +550,12 @@ void webMainPage() {
 
 void webShotClockPage() {
   clockMode = ShotClkMode;
-  String message = "<html><head>";
 
-  //Shot Clock Controls
-  message += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";  //make page responsive
-  message += "<title>Shot Clock Controls</title>\
-    <style>\
-    body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #0000ff; }\
-    </style>\
-    </head>\
-    <body>";
-
-  //Shot Clock Controls
-  message += "<H1>Shot Clock Controls</H1>";
-  message += "</td></tr>";
-
-  //Reset Shot Clock Button
-  message += "<button type=\"button\" id=\"btnRstShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Reset</button>";
-
-  message += "<br><br>";    //Line Space
-
-  //Shot Clock Run/Stop Button
-  message += "<button type=\"button\" id=\"btnRunShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  if (syncGameAndShotClks ? (runGameClk|runShotClk) : runShotClk) {
-    message += "background-color: #c9535a;\"\">Stop";
-  } else {
-    message += "background-color: #63de3e;\"\">Run";
-  }
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
-
-  //Shot Clock Display
-  message += "<div id=\"shotClkTimer\" style=\"font-size: 48px; color: black; \"></div>";
-
-  //Edit Shot Clock Button
-  message += "<button type=\"button\" id=\"btnEditShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Edit</button>";
-
-  message += "<br><br>";    //Line Space
-  message += "<br><br>";    //Line Space
-
-  //Home Button
-  message += "<button type=\"button\" id=\"btnHome\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "background-color: #63de3e;\">";
-  message += "Home";
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
+  String message = htmlPageStart("Shot Clock Controls", "#0000ff");
+  message += htmlShotClkControls();
+  message += HTML_LINE_SPACE;
+  message += htmlHomeButton();
+  message += HTML_LINE_SPACE;
 
   //JavaScript Section
   message += "<script>";
@@ -572,63 +566,18 @@ void webShotClockPage() {
 
   message += "</body></html>";
 
-  message.replace("INITIAL_SHOT_CLK_VAL", String(shotClkMilliSecCnt));
-  message.replace("RESET_SHOT_CLK_VAL", String(shotClkMilliSecRstCnt));
-  message.replace("SHOT_CLK_ENABLE", String(runShotClk));
+  replaceShotClkPlaceholders(message);
 
   server.send(200, "text/html", message);
 }
 
 void webGameClockPage() {
   clockMode = GameClkMode;
-  String message = "<html><head>";
 
-  //Game Clock Controls
-  message += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";  //make page responsive
-  message += "<title>Game Clock Controls</title>\
-    <style>\
-    body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #0000ff; }\
-    </style>\
-    </head>\
-    <body>";
-
-  message += "<H1>Game Clock Controls</H1>";
-  message += "</td></tr>";
-
-  // Reset Game Clock Button
-  message += "<button type=\"button\" id=\"btnRstGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Reset</button>";
-  message += "</button>";
-
-  message += "<br><br>";    //Line Space
-
-  // Game Clock Run/Stop
-  message += "<button type=\"button\" id=\"btnRunGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  if (syncGameAndShotClks ? (runGameClk|runShotClk) : runGameClk) {
-    message += "background-color: #c9535a;\"\">Stop";
-  } else {
-    message += "background-color: #63de3e;\"\">Run";
-  }
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
-
-  //Game Clock Display
-  message += "<div id=\"gameClkTimer\" style=\"font-size: 48px; color: black; \"></div>";
-
-  //Edit Game Clock Button
-  message += "<button type=\"button\" id=\"btnEditGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Edit</button>";
-  
-  message += "<br><br>";    //Line Space
-
-  //Home Button
-  message += "<button type=\"button\" id=\"btnHome\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "background-color: #63de3e;\">";
-  message += "Home";
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
+  String message = htmlPageStart("Game Clock Controls", "#0000ff");
+  message += htmlGameClkControls();
+  message += htmlHomeButton();
+  message += HTML_LINE_SPACE;
 
   //JavaScript Section
   message += "<script>";
@@ -639,109 +588,27 @@ void webGameClockPage() {
 
   message += "</body></html>";
 
-  message.replace("INITIAL_GAME_CLK_VAL", String(gameClkMilliSecCnt));
-  message.replace("RESET_GAME_CLK_VAL", String(gameClkMilliSecRstCnt));
-  message.replace("GAME_CLK_ENABLE", String(runGameClk));
+  replaceGameClkPlaceholders(message);
 
   server.send(200, "text/html", message);
 }
 
 void webGameAndShotClockPage() {
   clockMode = GameAndShotClkMode;
-  String message = "<html><head>";
 
-  //Game & Shot Clock Controls
-  message += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">";  //make page responsive
-  message += "<title>Game & Shot Clock Controls</title>\
-    <style>\
-    body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #0000ff; }\
-    </style>\
-    </head>\
-    <body>";
-
-  message += "<H1>Game Clock Controls</H1>";
-  message += "</td></tr>";
-
-  //Reset Game Clock Button
-  message += "<button type=\"button\" id=\"btnRstGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Reset</button>";
-  message += "</button>";
-
-  message += "<br><br>";    //Line Space
-
-  //Game Clock Run/Stop
-  message += "<button type=\"button\" id=\"btnRunGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  if (syncGameAndShotClks ? (runGameClk|runShotClk) : runGameClk) {
-    message += "background-color: #c9535a;\"\">Stop";
-  } else {
-    message += "background-color: #63de3e;\"\">Run";
-  }
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
-
-  //Game Clock Display
-  message += "<div id=\"gameClkTimer\" style=\"font-size: 48px; color: black; \"></div>";
-
-  //Edit Game Clock Button
-  message += "<button type=\"button\" id=\"btnEditGameClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Edit</button>";
-  
-  message += "<br><br>";    //Line Space
-
-  //Shot Clock Controls
-  message += "<H1>Shot Clock Controls</H1>";
-  message += "</td></tr>";
-
-  //Reset Shot Clock Button
-  message += "<button type=\"button\" id=\"btnRstShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Reset</button>";
-
-  message += "<br><br>";    //Line Space
-
-  //Shot Clock Run/Stop Button
-  message += "<button type=\"button\" id=\"btnRunShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  if (syncGameAndShotClks ? (runGameClk|runShotClk) : runShotClk) {
-    message += "background-color: #c9535a;\"\">Stop";
-  } else {
-    message += "background-color: #63de3e;\"\">Run";
-  }
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
-
-  //Shot Clock Display
-  message += "<div id=\"shotClkTimer\" style=\"font-size: 48px; color: black; \"></div>";
-
-  //Edit Shot Clock Button
-  message += "<button type=\"button\" id=\"btnEditShotClk\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "\">Edit</button>";
-
-  message += "<br><br>";    //Line Space
-  message += "<br><br>";    //Line Space
-
-  //Home Button
-  message += "<button type=\"button\" id=\"btnHome\" style=\"font-size: 16px; border-radius: 8px; width: 140px; height: 40px; "; 
-  message += "background-color: #63de3e;\">";
-  message += "Home";
-  message += "</button></td>";
-
-  message += "<br><br>";    //Line Space
+  String message = htmlPageStart("Game & Shot Clock Controls", "#0000ff");
+  message += htmlGameClkControls();
+  message += htmlShotClkControls();
+  message += HTML_LINE_SPACE;
+  message += htmlHomeButton();
+  message += HTML_LINE_SPACE;
 
   //Sync Clocks Checkbox
-  if(syncGameAndShotClks) {
-    message += R"rawliteral(
-            <label>
-              <input type="checkbox" id="syncClksCheckbox" checked>
-              Sync Shot Clock to Game Clock
-            </label>)rawliteral";
-  } else {
-    message += R"rawliteral(
-            <label>
-              <input type="checkbox" id="syncClksCheckbox">
-              Sync Shot Clock to Game Clock
-            </label>)rawliteral";
+  message += "<label><input type=\"checkbox\" id=\"syncClksCheckbox\"";
+  if (syncGameAndShotClks) {
+    message += " checked";
   }
+  message += "> Sync Shot Clock to Game Clock</label>";
 
   //JavaScript Section
   message += "<script>";
@@ -753,12 +620,8 @@ void webGameAndShotClockPage() {
 
   message += "</body></html>";
 
-  message.replace("INITIAL_GAME_CLK_VAL", String(gameClkMilliSecCnt));
-  message.replace("RESET_GAME_CLK_VAL", String(gameClkMilliSecRstCnt));
-  message.replace("GAME_CLK_ENABLE", String(runGameClk));
-  message.replace("INITIAL_SHOT_CLK_VAL", String(shotClkMilliSecCnt));
-  message.replace("RESET_SHOT_CLK_VAL", String(shotClkMilliSecRstCnt));
-  message.replace("SHOT_CLK_ENABLE", String(runShotClk));
+  replaceGameClkPlaceholders(message);
+  replaceShotClkPlaceholders(message);
   message.replace("INITIAL_CHECKBOX_STATE", String(syncGameAndShotClks));
   message.replace("SYNC_CLKS", String(syncGameAndShotClks)); // Set the initial sync state
 
@@ -881,9 +744,7 @@ void webViewConfigPage() {
 
   if (LittleFS.exists("/config.json")) {
       //file exists, reading and loading
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-            Serial.println("reading config file");
-      #endif
+      DEBUG_PRINTLN("reading config file");
       File file = LittleFS.open("/config.json", "r");
       String content;
       while (file.available()) {
@@ -905,22 +766,23 @@ void webViewConfigPage() {
 // ============================
 //  Web Page Handlers
 // ============================
+//Every action handler replies with the same acknowledgement
+void sendOk() {
+  server.send(200, "text/plain", "OK");
+}
+
+//Read the "time" query argument (in milliseconds). Returns false when it is absent.
+bool readTimeArgMillis(long &timeMillis) {
+  if (!server.hasArg("time")) return false;
+  timeMillis = server.arg("time").toInt();
+  return true;
+}
+
 void handleOnboard() {
-  byte count = 0;
-  bool wifiConnected = true;
   uint32_t currentMillis = millis();
   uint32_t pageDelay = currentMillis + 5000;
-  String webPage = "";
-  //Output web page to show while trying wifi join
-  webPage = "<html><head>\
-    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\ 
-    <meta http-equiv=\"refresh\" content=\"1\">";  //make page responsive and refresh once per second
-  webPage += "<title>VAR_APP_NAME Onboarding</title>\
-      <style>\
-        body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #000000; }\
-      </style>\
-      </head>\
-      <body>";
+  //Output web page to show while trying wifi join (refreshes once per second)
+  String webPage = htmlPageStart("VAR_APP_NAME Onboarding", "#000000", "<meta http-equiv=\"refresh\" content=\"1\">");
   webPage += "<h3>Attempting to connect to Wifi</h3><br>";
   webPage += "Please wait...  If WiFi connection is successful, device will reboot and you will be disconnected from the VAR_APP_NAME AP.<br><br>";
   webPage += "Reconnect to normal WiFi, obtain the device's new IP address and go to that site in your browser.<br><br>";
@@ -949,49 +811,21 @@ void handleOnboard() {
   WiFi.mode(WIFI_STA);
   WiFi.hostname(wifiHostName);
   WiFi.begin(wifiSSID, wifiPW);
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-  Serial.print("SSID:");
-  Serial.println(wifiSSID);
-  Serial.print("password: ");
-  Serial.println(wifiPW);
-  Serial.print("Connecting to WiFi (onboarding)");
-#endif
-  while (WiFi.status() != WL_CONNECTED) {
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.print(".");
-#endif
-    // Stop if cannot connect
-    if (count >= 60) {
-// Could not connect to local WiFi
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println();
-      Serial.println("Could not connect to WiFi during onboarding.");
-#endif
-      wifiConnected = false;
-      break;
-    }
-    delay(500);
-    yield();
-    count++;
-  }
+  DEBUG_PRINT("SSID:");
+  DEBUG_PRINTLN(wifiSSID);
+  DEBUG_PRINT("password: ");
+  DEBUG_PRINTLN(wifiPW);
+  DEBUG_PRINT("Connecting to WiFi (onboarding)");
 
-  if (wifiConnected) {
+  if (waitForWifiConnection("Could not connect to WiFi during onboarding.")) {
     //Save settings to LittleFS and reboot
     writeConfigFile(true);
   }
 }
 
 void handleRestart() {
-  String restartMsg = "<HTML>\
-      <head>\
-        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\
-        <title>Controller Restart</title>\
-        <style>\
-          body { background-color: #cccccc; font-family: Arial, Helvetica, Sans-Serif; Color: #000088; }\
-        </style>\
-      </head>\
-      <body>\
-      <H1>Controller restarting...</H1><br>\
+  String restartMsg = htmlPageStart("Controller Restart", "#000088");
+  restartMsg += "<H1>Controller restarting...</H1><br>\
       <H3>Please wait</H3><br>\
       After the controller completes the boot process, you may click the following link to return to the main page:<br><br>\
       <a href=\"http://";
@@ -1019,7 +853,7 @@ void handleDisplayOnToggle() {
   FastLED.setBrightness(brightness);
   FastLED.show();
 
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleRstShotClk() {
@@ -1036,21 +870,13 @@ void handleRstShotClk() {
   }
   
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("shotClkMilliSecCnt " + String(shotClkMilliSecCnt/1000));
-  #endif
-  server.send(200, "text/plain", "OK");
+  DEBUG_PRINTLN("shotClkMilliSecCnt " + String(shotClkMilliSecCnt/1000));
+  sendOk();
 }
 
 void handleEditShotClk() {
 
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    shotClkMilliSecCnt = newTimeValue;
-  }
+  readTimeArgMillis(shotClkMilliSecCnt);
 
   //If the shot clock is greater than the game clock then make them equal
   if(gameClkMilliSecCnt < shotClkMilliSecCnt) {
@@ -1061,11 +887,9 @@ void handleEditShotClk() {
   lastShotClkMilliSecCnt = shotClkMilliSecCnt;
 
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("shotClkMilliSecCnt " + String(shotClkMilliSecCnt/1000));
-  #endif
+  DEBUG_PRINTLN("shotClkMilliSecCnt " + String(shotClkMilliSecCnt/1000));
 
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleSyncClks() {
@@ -1073,12 +897,12 @@ void handleSyncClks() {
   //If either clock is running, make them both run
   runGameClk = runShotClk | runGameClk;
   runShotClk = runShotClk | runGameClk;
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleUnSyncClks() {
   syncGameAndShotClks = false;
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleToggleRunShotClk() {
@@ -1086,7 +910,7 @@ void handleToggleRunShotClk() {
   if(syncGameAndShotClks) {
     runGameClk = runShotClk;
   }
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleRstGameClk() {
@@ -1095,21 +919,13 @@ void handleRstGameClk() {
   lastGameClkMilliSecCnt = gameClkMilliSecRstCnt;
   displayGameClkValue(gameClkMilliSecCnt/1000, CRGB::Green);
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("gameClkMilliSecCnt " + String(gameClkMilliSecCnt/1000));
-  #endif
-  server.send(200, "text/plain", "OK");
+  DEBUG_PRINTLN("gameClkMilliSecCnt " + String(gameClkMilliSecCnt/1000));
+  sendOk();
 }
 
 void handleEditGameClk() {
 
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    gameClkMilliSecCnt = newTimeValue;
-  }
+  readTimeArgMillis(gameClkMilliSecCnt);
 
   displayGameClkValue(round((float(gameClkMilliSecCnt))/1000), CRGB::Green);
   lastGameClkMilliSecCnt = gameClkMilliSecCnt;
@@ -1122,11 +938,9 @@ void handleEditGameClk() {
   }
 
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("gameClkMilliSecCnt " + String(gameClkMilliSecCnt/1000));
-  #endif
+  DEBUG_PRINTLN("gameClkMilliSecCnt " + String(gameClkMilliSecCnt/1000));
 
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleToggleRunGameClk() {
@@ -1139,7 +953,7 @@ void handleToggleRunGameClk() {
   // #endif
   // test++;
 
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleRstPaceClk() {
@@ -1151,35 +965,25 @@ void handleRstPaceClk() {
   displayPaceClkValue(paceClkMilliSecCnt/1000, CRGB::Green);
   
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("paceClkMilliSecCnt " + String(paceClkMilliSecCnt/1000));
-  #endif
-  server.send(200, "text/plain", "OK");
+  DEBUG_PRINTLN("paceClkMilliSecCnt " + String(paceClkMilliSecCnt/1000));
+  sendOk();
 }
 
 void handleToggleRunPaceClk() {
   runPaceClk = !runPaceClk;
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleEditPaceClk() {
-  if (server.hasArg("time")) {
-    // Get the value of the 'time' parameter as a string
-    String timeString = server.arg("time");
-    unsigned long newTimeValue = timeString.toInt();
-    //Edit the Game Clock
-    paceClkMilliSecCnt = newTimeValue;
-  }
+  readTimeArgMillis(paceClkMilliSecCnt);
 
   displayPaceClkValue(round((float(paceClkMilliSecCnt))/1000), CRGB::Green);
   lastPaceClkMilliSecCnt = paceClkMilliSecCnt;
 
   FastLED.show();
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("paceClkMilliSecCnt " + String(paceClkMilliSecCnt/1000));
-  #endif
+  DEBUG_PRINTLN("paceClkMilliSecCnt " + String(paceClkMilliSecCnt/1000));
 
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleTogglePaceCountdown() {
@@ -1187,12 +991,10 @@ void handleTogglePaceCountdown() {
     // Get the value of the 'paceCountdown' parameter as a string
     String paceCountdownString = server.arg("paceCountdown");
     paceCountdown = stringToBool(paceCountdownString);
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.println("paceCountdownString = " + paceCountdownString);
-    Serial.println("paceCountdown = " + String(paceCountdown));
-  #endif
+    DEBUG_PRINTLN("paceCountdownString = " + paceCountdownString);
+    DEBUG_PRINTLN("paceCountdown = " + String(paceCountdown));
   }
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleSetPaceRolloverVal() {
@@ -1200,12 +1002,10 @@ void handleSetPaceRolloverVal() {
     // Get the value of the 'paceClkRolloverMilliSecCnt' parameter as a string
     String paceClkRolloverCntString = server.arg("paceClkRolloverCnt");
     paceClkRolloverMilliSecCnt = 1000*paceClkRolloverCntString.toInt();
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("paceClkRolloverCntString = " + paceClkRolloverCntString);
-      Serial.println("paceClkRolloverMilliSecCnt = " + String(paceClkRolloverMilliSecCnt));
-    #endif
+    DEBUG_PRINTLN("paceClkRolloverCntString = " + paceClkRolloverCntString);
+    DEBUG_PRINTLN("paceClkRolloverMilliSecCnt = " + String(paceClkRolloverMilliSecCnt));
   }
-  server.send(200, "text/plain", "OK");
+  sendOk();
 }
 
 void handleNotFound() {
@@ -1258,49 +1058,48 @@ void setupSoftAP() {
   IPAddress Ip(192, 168, 4, 1);
   IPAddress NMask(255, 255, 255, 0);
   WiFi.softAPConfig(Ip, Ip, NMask);
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-  Serial.println("SoftAP Created");
-  Serial.println("Web server starting...");
-#endif
+DEBUG_PRINTLN("SoftAP Created");
+DEBUG_PRINTLN("Web server starting...");
   // server.begin();
 }
 
-bool setupWifi() {
+//Wait (up to 30 seconds) for the WiFi connection started by the caller to come up.
+bool waitForWifiConnection(const char * failureMessage) {
   byte count = 0;
-  //attempt connection
-  //if successful, return true else false
-  delay(200);
-  WiFi.hostname(wifiHostName);
-  WiFi.begin();
   while (WiFi.status() != WL_CONNECTED) {
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    Serial.print(".");
-#endif
+    DEBUG_PRINT(".");
     // Stop if cannot connect
     if (count >= 60) {
-// Could not connect to local WiFi
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println();
-      Serial.println("Could not connect to WiFi.");
-#endif
+      DEBUG_PRINTLN("");
+      DEBUG_PRINTLN(failureMessage);
       return false;
     }
     delay(500);
     yield();
     count++;
   }
+  return true;
+}
+
+bool setupWifi() {
+  //attempt connection
+  //if successful, return true else false
+  delay(200);
+  WiFi.hostname(wifiHostName);
+  WiFi.begin();
+  if (!waitForWifiConnection("Could not connect to WiFi.")) {
+    return false;
+  }
   //Successfully connected
   baseIPAddress = WiFi.localIP().toString();
   WiFi.macAddress(macAddr);
   strMacAddr = WiFi.macAddress();
-#if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-  Serial.println("Connected to wifi... yay!");
-  Serial.print("MAC Address: ");
-  Serial.println(strMacAddr);
-  Serial.print("IP Address: ");
-  Serial.println(baseIPAddress);
-  Serial.println("Starting web server...");
-#endif
+DEBUG_PRINTLN("Connected to wifi... yay!");
+DEBUG_PRINT("MAC Address: ");
+DEBUG_PRINTLN(strMacAddr);
+DEBUG_PRINT("IP Address: ");
+DEBUG_PRINTLN(baseIPAddress);
+DEBUG_PRINTLN("Starting web server...");
   // server.begin();
   return true;
 }
@@ -1329,15 +1128,11 @@ void setup() {
   FastLED.show();
 
   if (onboarding) {
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("Entering Onboarding setup...");
-    #endif
+    DEBUG_PRINTLN("Entering Onboarding setup...");
       LEDs[0] = CRGB::Blue; FastLED.show(); //TODO: In the future I should display an onboarding message on the LED Panel
       setupSoftAP();
   } else if (!setupWifi()) {
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        Serial.println("Wifi connect failed. Reentering onboarding...");
-    #endif
+    DEBUG_PRINTLN("Wifi connect failed. Reentering onboarding...");
     LEDs[0] = CRGB::Red; FastLED.show(); //TODO: In the future I should display an onboarding message on the LED Panel
     setupSoftAP();
     onboarding = true;
@@ -1405,9 +1200,7 @@ void loop() {
     }
     
     FastLED.show();
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("shotClkMilliSecCnt " + String(shotClkMilliSecCnt));
-    #endif
+    DEBUG_PRINTLN("shotClkMilliSecCnt " + String(shotClkMilliSecCnt));
 
     // myData.clockTime = millis() / 1000;
     // myData.ledState = true;
@@ -1426,9 +1219,7 @@ void loop() {
     }
 
     FastLED.show();
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("gameClkMilliSecCnt " + String(gameClkMilliSecCnt));
-    #endif
+    DEBUG_PRINTLN("gameClkMilliSecCnt " + String(gameClkMilliSecCnt));
   }
 
   //Pace Clock Update
@@ -1446,13 +1237,53 @@ void loop() {
     displayPaceClkValue(paceClkCnt, CRGB::Green);
     
     FastLED.show();
-    #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-      Serial.println("paceClkMilliSecCnt " + String(paceClkMilliSecCnt));
-    #endif
+    DEBUG_PRINTLN("paceClkMilliSecCnt " + String(paceClkMilliSecCnt));
   }
 
   server.handleClient();
 
+}
+
+//Black out every pixel of a single 7 segment digit
+void blankSevenSegDigit(const SevenSegPixelPos &digitPixels) {
+  for (byte seg = 0; seg < 7; seg++) {
+    for (byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
+      int pixelPos = digitPixels[seg][j];
+      if (pixelPos >= 0) LEDs[pixelPos] = CRGB::Black;  //Negative one indicates an unused pixel
+    }
+  }
+}
+
+//Draw a single digit (0-9) into a 7 segment digit position
+void displaySevenSegDigit(const SevenSegPixelPos &digitPixels, byte digit, CRGB color) {
+  blankSevenSegDigit(digitPixels);
+  for (byte seg = 0; seg < 7; seg++) {
+    if (!((SevenSegDigits[digit] >> seg) & 1)) continue;  //Skip the segments that are not active
+    for (byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
+      int pixelPos = digitPixels[seg][j];
+      if (pixelPos >= 0) LEDs[pixelPos] = color;
+    }
+  }
+}
+
+void blankSevenSegDigits(const SevenSegPixelPos digits[], byte numDigits) {
+  for (byte digitPlace = 0; digitPlace < numDigits; digitPlace++) {
+    blankSevenSegDigit(digits[digitPlace]);
+  }
+}
+
+//Draw a two digit (00-99) value, digits[0] being the ones place
+void displayTwoDigitValue(const SevenSegPixelPos digits[], int value, CRGB color) {
+  displaySevenSegDigit(digits[1], value/10, color); //Tens Place
+  displaySevenSegDigit(digits[0], value%10, color); //Ones Place
+}
+
+void setGameClkSeparatorColor(CRGB color) {
+  for (byte seg = 0; seg < NUM_SEPARATOR_SEGS; seg++) {
+    for (byte j = 0; j < PIXELS_PER_SEPARATOR_SEG; j++) {
+      LEDs[gameClkSeparatorPixelPos[seg][j]] = color;
+    }
+  }
 }
 
 void allBlank() {
@@ -1464,69 +1295,32 @@ void allBlank() {
 }
 
 void disableShotClkValue() {
-  //Black out all of the digit segment pixels
-  for (byte digitPlace = 0; digitPlace < 2; digitPlace++) {
-    disableShotClkDigit(digitPlace);
-  }
+  blankSevenSegDigits(shotClkPixelPos, 2);
 }
 
 void displayShotClkValue(int value, CRGB color) {
-    displayShotClkDigit(value/10,1,color); //Tens Place
-    displayShotClkDigit(value%10,0,color); //Ones Place
+  displayTwoDigitValue(shotClkPixelPos, value, color);
 }
 
-void disableShotClkDigit(byte digitPlace){
+void disableShotClkDigit(byte digitPlace) {
   //digitPlace: 0 = Units, 1 = Tens
-  int pixelPos;
-  
-  //Black out all of the digit segment pixels
-  for (byte seg = 0; seg < 7; seg++) {
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (shotClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) LEDs[pixelPos] = CRGB::Black;
-    }
-  }
+  blankSevenSegDigit(shotClkPixelPos[digitPlace]);
 }
 
 void displayShotClkDigit(byte digit, byte digitPlace, CRGB color) {
   //digitPlace: 0 = Units, 1 = Tens
-  int seg_active;
-  int pixelPos;
-
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    // Serial.println("Shot Clk digitPlace " + String(digitPlace));
-    // Serial.println("Shot Clk digit " + String(digit));
-  #endif
-
-  //Black out all of the digit segment pixels
-  disableShotClkDigit(digitPlace);
-
-  //Turn on the segments for the digit
-  for (byte seg = 0; seg < 7; seg++) {
-    int seg_active = (SevenSegDigits[digit] >> seg) & 1;  //Determine if segment is active
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (shotClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) if(seg_active) LEDs[pixelPos] = color;
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        // Serial.println("pixelPos " + String(pixelPos));
-      #endif
-    }
-  }
+  displaySevenSegDigit(shotClkPixelPos[digitPlace], digit, color);
 }
 
 void disableGameClkValue() {
-  //Black out all of the digit segment pixels
-  for (byte digitPlace = 0; digitPlace < 3; digitPlace++) {
-    disableGameClkDigit(digitPlace);
-  }
+  blankSevenSegDigits(gameClkPixelPos, 3);
   disableGameClkSeparator();
 }
 
 void displayGameClkValue(int min, int sec, CRGB color) {
   displayGameClkDigit(min%10,2,color); //Ones Minutes
   displayGameClkSeparator(CRGB::Green); //":"  TODO this only need to be called when the game clk is first enabled
-  displayGameClkDigit(sec/10,1,color); //Tens Seconds
-  displayGameClkDigit(sec%10,0,color); //Ones Seconds
+  displayTwoDigitValue(gameClkPixelPos, sec, color); //Tens and Ones Seconds
 }
 
 void displayGameClkValue(int sec, CRGB color) {
@@ -1535,114 +1329,40 @@ void displayGameClkValue(int sec, CRGB color) {
   displayGameClkValue(min, sec, color);
 }
 
-void disableGameClkDigit(byte digitPlace){
+void disableGameClkDigit(byte digitPlace) {
   //digitPlace: 0 = Units, 1 = Tens, 2 = Minutes
-  int pixelPos;
-  
-  //Black out all of the digit segment pixels
-  for (byte seg = 0; seg < 7; seg++) {
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (gameClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) LEDs[pixelPos] = CRGB::Black;
-    }
-  }
+  blankSevenSegDigit(gameClkPixelPos[digitPlace]);
 }
 
 void displayGameClkDigit(byte digit, byte digitPlace, CRGB color) {
-  //digitPlace: 0 = Units, 1 = Tens
-  int seg_active;
-  int pixelPos;
-
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    // Serial.println("Game Clk digitPlace " + String(digitPlace));
-    // Serial.println("Game Clk digit " + String(digit));
-  #endif
-
-  //Black out all of the digit segment pixels
-  disableGameClkDigit(digitPlace);
-
-  //Turn on the segments for the digit
-  for (byte seg = 0; seg < 7; seg++) {
-    int seg_active = (SevenSegDigits[digit] >> seg) & 1;  //Determine if segment is active
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (gameClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) if(seg_active) LEDs[pixelPos] = color;
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        // Serial.println("pixelPos " + String(pixelPos));
-      #endif
-    }
-  }
+  //digitPlace: 0 = Units, 1 = Tens, 2 = Minutes
+  displaySevenSegDigit(gameClkPixelPos[digitPlace], digit, color);
 }
 
 void disableGameClkSeparator() {
-  int pixelPos;
-  for (byte seg = 0; seg < NUM_SEPARATOR_SEGS; seg++) {
-    for(byte j = 0; j < PIXELS_PER_SEPARATOR_SEG; j++) {
-      pixelPos = (gameClkSeparatorPixelPos[seg][j]);
-      LEDs[pixelPos] = CRGB::Black;
-    }
-  }
+  setGameClkSeparatorColor(CRGB::Black);
 }
 
 void displayGameClkSeparator(CRGB color) {
-  int pixelPos;
-  for (byte seg = 0; seg < NUM_SEPARATOR_SEGS; seg++) {
-    for(byte j = 0; j < PIXELS_PER_SEPARATOR_SEG; j++) {
-      pixelPos = (gameClkSeparatorPixelPos[seg][j]);
-      LEDs[pixelPos] = color;
-    }
-  }
+  setGameClkSeparatorColor(color);
 }
 
 void disablePaceClkValue() {
-  //Black out all of the digit segment pixels
-  for (byte digitPlace = 0; digitPlace < 2; digitPlace++) {
-    disablePaceClkDigit(digitPlace);
-  }
+  blankSevenSegDigits(paceClkPixelPos, 2);
 }
 
 void displayPaceClkValue(int value, CRGB color) {
-    displayPaceClkDigit(value/10,1,color); //Tens Place
-    displayPaceClkDigit(value%10,0,color); //Ones Place
+  displayTwoDigitValue(paceClkPixelPos, value, color);
 }
 
-void disablePaceClkDigit(byte digitPlace){
+void disablePaceClkDigit(byte digitPlace) {
   //digitPlace: 0 = Units, 1 = Tens
-  int pixelPos;
-  
-  //Black out all of the digit segment pixels
-  for (byte seg = 0; seg < 7; seg++) {
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (paceClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) LEDs[pixelPos] = CRGB::Black;
-    }
-  }
+  blankSevenSegDigit(paceClkPixelPos[digitPlace]);
 }
 
 void displayPaceClkDigit(byte digit, byte digitPlace, CRGB color) {
   //digitPlace: 0 = Units, 1 = Tens
-  int seg_active;
-  int pixelPos;
-
-  #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-    // Serial.println("Pace Clk digitPlace " + String(digitPlace));
-    // Serial.println("Pace Clk digit " + String(digit));
-  #endif
-
-  //Black out all of the digit segment pixels
-  disablePaceClkDigit(digitPlace);
-
-  //Turn on the segments for the digit
-  for (byte seg = 0; seg < 7; seg++) {
-    int seg_active = (SevenSegDigits[digit] >> seg) & 1;  //Determine if segment is active
-    for(byte j = 0; j < MAX_NUM_LEDS_PER_SEGMENT; j++) {
-      pixelPos = (paceClkPixelPos[digitPlace][seg][j]);
-      if(pixelPos >= 0) if(seg_active) LEDs[pixelPos] = color;
-      #if defined(SERIAL_DEBUG) && (SERIAL_DEBUG == 1)
-        // Serial.println("pixelPos " + String(pixelPos));
-      #endif
-    }
-  }
+  displaySevenSegDigit(paceClkPixelPos[digitPlace], digit, color);
 }
 
 void onSend(const uint8_t *mac_addr, esp_now_send_status_t status) {

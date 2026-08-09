@@ -40,29 +40,13 @@ function rstShotClk() {
 }
 
 function editShotClk() {
-  let timeStr = prompt("Enter Shot Clock Time in seconds");
-  //Check for a valid format
-  if (timeStr !== null) {
-    const seconds = parseInt(timeStr, 10);
-    if (!isNaN(seconds) && seconds >= 0) {
-      // Convert to milliseconds and update the countdown
-      const totalMilliseconds = seconds * 1000;
-      shotClkCnt = totalMilliseconds;
-      fetch(`/editShotClk?time=${totalMilliseconds}`);
-    } else {
-      alert("Invalid time. Please enter a valid time in ss format.");
-    }
-  }
+  const totalMilliseconds = promptSecondsAsMillis("Enter Shot Clock Time in seconds");
+  if (totalMilliseconds === null) return;
+  shotClkCnt = totalMilliseconds;
+  fetch(`/editShotClk?time=${totalMilliseconds}`);
 }
 
 function setShotClkButtonState() {
-  const btnRunShotClk = document.getElementById('btnRunShotClk');
-  if (shotClkEn) {
-    btnRunShotClk.style.backgroundColor = '#c9535a';
-    btnRunShotClk.textContent = 'Stop';
-  } else {
-    btnRunShotClk.style.backgroundColor = '#63de3e';
-    btnRunShotClk.textContent = 'Run';
-  }
+  setRunStopButtonState('btnRunShotClk', shotClkEn);
 }
 )=====";

@@ -5,10 +5,7 @@ let syncGameAndShotClks = SYNC_CLKS; // Set the initial sync state
 //Create internal timers to update the display
 const interval = setInterval(() => {
   // Game Clock Timer
-  if(gameClkEn) {
-    gameClkCnt = gameClkCnt - 100; // Decrease countdown by 10 milliseconds
-    if (gameClkCnt < 0)  gameClkCnt = 0;
-  } 
+  gameClkCnt = tickCountdownMillis(gameClkCnt, gameClkEn);
   gameTimerElement.textContent = formatTime(Math.round(gameClkCnt/1000)); // Update the timer display
 
   // Shot Clock Timer
@@ -20,15 +17,14 @@ const interval = setInterval(() => {
       document.getElementById("syncClksCheckbox").checked = true;
       syncClks();    
     }
-    shotClkCnt = shotClkCnt - 100; // Decrease countdown by 100 milliseconds
-    if (shotClkCnt < 0) shotClkCnt = 0;
-  } 
+  }
+  shotClkCnt = tickCountdownMillis(shotClkCnt, shotClkEn);
   shotClkTimerElement.textContent = Math.round(shotClkCnt/1000); // Update the timer display
   
-}, 100); // Update every second
+}, CLK_TICK_MILLIS);
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnHome').addEventListener('click', () => { location.href = './'; });
+  initHomeButton();
   document.getElementById("syncClksCheckbox").addEventListener("change", syncClks);
 });
 

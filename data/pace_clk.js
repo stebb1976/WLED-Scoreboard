@@ -7,12 +7,12 @@
 let paceClkMilliSecCnt = 0; // Set the countdown start value in milliseconds
 let paceClkEn = true; // Set the initial enable state
 let paceClkRolloverMilliSecCnt = 60; // Set the Reset state
-const paceClkTimerElement = document.getElementById('paceClkTimer');
+//Resolved once the DOM is ready - this script is loaded before the timer element exists
+let paceClkTimerElement = null;
 let paceCountdown = false;
 let paceClkCnt = 0;
 let intervalCount = 3;
-
-getPaceCountdown();
+let currentIndex = 0;
 
 //Create internal timers to update the display
 const interval = setInterval(() => {
@@ -30,30 +30,38 @@ const interval = setInterval(() => {
       paceClkCnt = 0;
     }
   }
-  paceClkTimerElement.textContent = paceClkCnt; // Update the timer 
+  if (paceClkTimerElement) paceClkTimerElement.textContent = paceClkCnt; // Update the timer 
 }, 100); // Update every second
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnHome').addEventListener('click', () => { location.href = './'; });
-  document.getElementById('btnRunPaceClk').addEventListener('click', toggleRunPaceClk);
-  document.getElementById('btnRstPaceClk').addEventListener('click', rstPaceClk);
-  document.getElementById('btnEditPaceClk').addEventListener('click', editPaceClk);
-  document.getElementById('checkboxPaceCountdown').addEventListener('change', getPaceCountdown);
-  document.getElementById('txtboxRolloverVal').addEventListener('change', setPaceRolloverVal);
+  paceClkTimerElement = getElement('paceClkTimer');
+  //These controls only exist on the pace clock control page
+  bindOptionalEvent('btnHome', 'click', () => { location.href = './'; });
+  bindOptionalEvent('btnRunPaceClk', 'click', toggleRunPaceClk);
+  bindOptionalEvent('btnRstPaceClk', 'click', rstPaceClk);
+  bindOptionalEvent('btnEditPaceClk', 'click', editPaceClk);
+  bindOptionalEvent('checkboxPaceCountdown', 'change', getPaceCountdown);
+  bindOptionalEvent('txtboxRolloverVal', 'change', setPaceRolloverVal);
+  getPaceCountdown();
 });
 
 function toggleRunPaceClk() {
   paceClkEn = !paceClkEn; 
   setPaceClkButtonState();
-  fetch('/toggleRunPaceClk');
+  sendCommand('/toggleRunPaceClk').catch(() => {
+    //The controller did not accept the command, so show the state it is still in
+    paceClkEn = !paceClkEn;
+    setPaceClkButtonState();
+  });
 }
 
 function rstPaceClk() {
+  const previousPaceClkMilliSecCnt = paceClkMilliSecCnt;
   //If the pace clock is counting down then reset to th rollover time.
   //If the pace clock is counting up then reset to zero.
   paceClkMilliSecCnt = paceCountdown ? paceClkRolloverMilliSecCnt : 0;
-  paceClkTimerElement.textContent = paceClkCnt; // Update the timer 
-  fetch('/rstPaceClk');
+  if (paceClkTimerElement) paceClkTimerElement.textContent = paceClkCnt; // Update the timer 
+  sendCommand('/rstPaceClk').catch(() => { paceClkMilliSecCnt = previousPaceClkMilliSecCnt; });
 }
 
 function editPaceClk() {
@@ -61,19 +69,22 @@ function editPaceClk() {
   //Check for a valid format
   if (timeStr !== null) {
     const seconds = parseInt(timeStr, 10);
-    if (!isNaN(seconds) && seconds >= 0) {
+    //The matrix has two pace clock digits, so 99 seconds is the largest value
+    if (!isNaN(seconds) && seconds >= 0 && seconds <= 99) {
       // Convert to milliseconds and update the countdown
       const totalMilliseconds = seconds * 1000;
+      const previousPaceClkMilliSecCnt = paceClkMilliSecCnt;
       paceClkMilliSecCnt = totalMilliseconds;
-      fetch(`/editPaceClk?time=${totalMilliseconds}`);
+      sendCommand(`/editPaceClk?time=${totalMilliseconds}`).catch(() => { paceClkMilliSecCnt = previousPaceClkMilliSecCnt; });
     } else {
-      alert("Invalid time. Please enter a valid time in ss format.");
+      alert("Invalid time. Please enter a whole number of seconds between 0 and 99.");
     }
   }
 }
 
 function setPaceClkButtonState() {
   const btnRunPaceClk = document.getElementById('btnRunPaceClk');
+  if (!btnRunPaceClk) return;
   if (paceClkEn) {
     btnRunPaceClk.style.backgroundColor = '#c9535a';
     btnRunPaceClk.textContent = 'Stop';
@@ -84,15 +95,28 @@ function setPaceClkButtonState() {
 }
 
 function getPaceCountdown() {
-  paceCountdown = document.getElementById("checkboxPaceCountdown").checked;
-  // fetch('/togglePaceCountdown');
-  fetch(`/togglePaceCountdown?paceCountdown=${paceCountdown}`);
+  const checkboxPaceCountdown = document.getElementById("checkboxPaceCountdown");
+  if (!checkboxPaceCountdown) return;
+  paceCountdown = checkboxPaceCountdown.checked;
+  sendCommand(`/togglePaceCountdown?paceCountdown=${paceCountdown}`).catch(() => {
+    //The controller did not accept the command, so show the state it is still in
+    paceCountdown = !paceCountdown;
+    checkboxPaceCountdown.checked = paceCountdown;
+  });
 }
 
 function setPaceRolloverVal() {
-  let paceClkRolloverCnt = document.getElementById("txtboxRolloverVal").value;
+  const txtboxRolloverVal = document.getElementById("txtboxRolloverVal");
+  if (!txtboxRolloverVal) return;
+  const paceClkRolloverCnt = parseInt(txtboxRolloverVal.value, 10);
+  //The matrix has two pace clock digits, so 99 seconds is the largest rollover
+  if (isNaN(paceClkRolloverCnt) || paceClkRolloverCnt < 1 || paceClkRolloverCnt > 99) {
+    showError("Rollover time must be a whole number of seconds between 1 and 99");
+    return;
+  }
+  const previousRollover = paceClkRolloverMilliSecCnt;
   paceClkRolloverMilliSecCnt = 1000*paceClkRolloverCnt;
-  fetch(`/setPaceRolloverVal?paceClkRolloverCnt=${paceClkRolloverCnt}`);
+  sendCommand(`/setPaceRolloverVal?paceClkRolloverCnt=${paceClkRolloverCnt}`).catch(() => { paceClkRolloverMilliSecCnt = previousRollover; });
 }
 
 function addInterval() {
@@ -114,6 +138,7 @@ function removeInterval(button) {
 }
 
 function startSequence() {
+  //The Start button also triggers runIntervalSequence() below
   currentIndex = 0;
   highlightInterval(currentIndex);
   // You could start a countdown here
@@ -143,7 +168,8 @@ function nextInterval() {
 
 
 document.addEventListener('DOMContentLoaded', () => {
-  const countdownEl = document.getElementById('paceClkTimer');
+  const countdownEl = getElement('paceClkTimer');
+  if (!countdownEl) return;
 
   // helper to format MM:SS
   function formatTime(sec) {
@@ -180,9 +206,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // wire your Start button to runIntervalSequence()
-  document.querySelector('button[onclick="startSequence()"]')
-    .addEventListener('click', () => {
-      currentIndex = 0;
-      runIntervalSequence();
-    });
+  const startButton = document.querySelector('button[onclick="startSequence()"]');
+  if (!startButton) {
+    showError('Start button is missing from the pace clock page');
+    return;
+  }
+  startButton.addEventListener('click', () => {
+    currentIndex = 0;
+    runIntervalSequence();
+  });
 });

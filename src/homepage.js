@@ -5,11 +5,16 @@ let displayOn = INITIAL_DISPLAY_ON_STATE; // Set the initial display state
 function toggleDisplayOn() {
   displayOn = !displayOn;
   setDisplayOnButtonState();
-  fetch('/toggleDisplayOn');
+  sendCommand('/toggleDisplayOn').catch(() => {
+    //The controller did not accept the command, so show the state it is still in
+    displayOn = !displayOn;
+    setDisplayOnButtonState();
+  });
 }
 
 function setDisplayOnButtonState() {
-  const btnLEDToggle = document.getElementById('btnLEDToggle');
+  const btnLEDToggle = getElement('btnLEDToggle');
+  if (!btnLEDToggle) return;
   if (displayOn) {
     btnLEDToggle.style.backgroundColor = '#63de3e';
     btnLEDToggle.textContent = 'Display On';
@@ -20,5 +25,5 @@ function setDisplayOnButtonState() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-    document.getElementById('btnLEDToggle').addEventListener('click', toggleDisplayOn);
+    bindEvent('btnLEDToggle', 'click', toggleDisplayOn);
 });

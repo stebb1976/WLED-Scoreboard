@@ -14,7 +14,7 @@ const interval = setInterval(() => {
     gameClkCnt = gameClkCnt - 100; // Decrease countdown by 10 milliseconds
     if (gameClkCnt < 0)  gameClkCnt = 0;
   } 
-  gameTimerElement.textContent = formatTime(Math.round(gameClkCnt/1000)); // Update the timer display
+  if (gameTimerElement) gameTimerElement.textContent = formatTime(Math.round(gameClkCnt/1000)); // Update the timer display
 
   // Shot Clock Timer
   if(shotClkEn) {
@@ -22,23 +22,28 @@ const interval = setInterval(() => {
     if(shotClkCnt > gameClkCnt) {
       shotClkCnt = gameClkCnt;
       //Automatically sync the start/stop for the game and shot clk when the game clk & shot clk are the same
-      document.getElementById("syncClksCheckbox").checked = true;
-      syncClks();    
+      const syncClksCheckbox = getElement("syncClksCheckbox");
+      if (syncClksCheckbox) {
+        syncClksCheckbox.checked = true;
+        syncClks();
+      }
     }
     shotClkCnt = shotClkCnt - 100; // Decrease countdown by 100 milliseconds
     if (shotClkCnt < 0) shotClkCnt = 0;
   } 
-  shotClkTimerElement.textContent = Math.round(shotClkCnt/1000); // Update the timer display
+  if (shotClkTimerElement) shotClkTimerElement.textContent = Math.round(shotClkCnt/1000); // Update the timer display
   
 }, 100); // Update every second
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById('btnHome').addEventListener('click', () => { location.href = './'; });
-  document.getElementById("syncClksCheckbox").addEventListener("change", syncClks);
+  bindEvent('btnHome', 'click', () => { location.href = './'; });
+  bindEvent('syncClksCheckbox', 'change', syncClks);
 });
 
 function syncClks() {
-  syncGameAndShotClks = document.getElementById("syncClksCheckbox").checked;
+  const syncClksCheckbox = getElement("syncClksCheckbox");
+  if (!syncClksCheckbox) return;
+  syncGameAndShotClks = syncClksCheckbox.checked;
   if(syncGameAndShotClks) {
     //If either clock is running, make them both run
     gameClkEn = shotClkEn | gameClkEn;
@@ -46,7 +51,11 @@ function syncClks() {
     setGameClkButtonState();
     setShotClkButtonState();
   }
-  fetch(syncGameAndShotClks ? '/syncClks' : '/unsyncClks');
+  sendCommand(syncGameAndShotClks ? '/syncClks' : '/unsyncClks').catch(() => {
+    //The controller did not accept the command, so show the state it is still in
+    syncGameAndShotClks = !syncGameAndShotClks;
+    syncClksCheckbox.checked = syncGameAndShotClks;
+  });
 }
 
 
